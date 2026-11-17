@@ -19,6 +19,8 @@ export class LabelManager {
     this._lastCitySync = 0;
     this._lastContentSync = 0;
     this._visibleCities = [];
+    this.serviceSelection = [];
+    this.serviceClosed = false;
     this.container.addEventListener('click', (e) => {
       const city = e.target.closest('[data-city-id]');
       if (city) {
@@ -53,6 +55,12 @@ export class LabelManager {
   setTool(tool) {
     this.container.classList.toggle('mode-build', tool === 'station');
     this.container.classList.toggle('mode-track', tool === 'track');
+    this.container.classList.toggle('mode-service', tool === 'service');
+  }
+
+  setServiceSelection(ids = [], closed = false) {
+    this.serviceSelection = Array.isArray(ids) ? ids.slice() : [];
+    this.serviceClosed = Boolean(closed);
   }
 
   syncStations() {
@@ -69,6 +77,7 @@ export class LabelManager {
       el.className = 'world-label';
       const color = this.game.getStationType(st.type).color;
       el.innerHTML = `<div class="station-label" data-station-id="${st.id}" style="--label-color:${color}">
+        <span class="station-order"></span>
         <span class="station-marker"><svg viewBox="0 0 24 24"><use href="#i-train"></use></svg></span>
         <span class="station-card"><span class="station-name">${esc(st.name)}<em>${this.game.getStationType(st.type).code}</em></span><span class="station-meta"></span></span>
       </div>`;
@@ -216,6 +225,15 @@ export class LabelManager {
       node.el.style.zIndex = String(3 + Math.round(10000 - this._vCam.z * 100));
       const label = node.el.querySelector('.station-label');
       label.classList.toggle('selected', selected.type === 'station' && selected.id === id);
+      const order = this.serviceSelection.indexOf(id);
+      const picked = order >= 0;
+      label.classList.toggle('service-picked', picked);
+      label.classList.toggle('service-first', picked && order === 0);
+      label.classList.toggle('service-last', picked && order === this.serviceSelection.length - 1);
+      const orderEl = label.querySelector('.station-order');
+      if (orderEl) {
+        orderEl.textContent = picked ? String(order + 1) : '';
+      }
       node.el.style.opacity = viewMode === '2d' ? '1' : (Math.hypot(st.x - target.x, st.z - target.z) > radius ? '0.35' : '1');
     }
 

@@ -235,59 +235,93 @@ function makeScreenLine(samples, closed, material) {
   return line;
 }
 
-function bridgeSpans(samples) {
-  const spans = [];
-  let current = [];
-  for (const sample of samples) {
-    if (sample.bridge) current.push(sample);
-    else if (current.length) {
-      if (current.length > 1) spans.push(current);
-      current = [];
+function bridgeRuns(samples, closed = false) {
+  const n = samples?.length || 0;
+  if (n < 2) return [];
+  const segmentCount = closed ? n : n - 1;
+  const runs = [];
+  let current = null;
+  for (let k = 0; k < segmentCount; k++) {
+    const a = k % n;
+    const b = (k + 1) % n;
+    const bridge = Boolean(samples[a].bridge || samples[b].bridge);
+    if (!current || current.bridge !== bridge) {
+      current = { bridge, indices: [a] };
+      runs.push(current);
+    }
+    current.indices.push(b);
+  }
+  return runs;
+}
+
+function makeRunLine(samples, run, material) {
+  const positions = [];
+  for (const index of run.indices) {
+    const s = samples[index];
+    positions.push(s.x, s.y + 0.9, s.z);
+  }
+  if (positions.length < 6) return null;
+  const geometry = new LineGeometry();
+  geometry.setPositions(positions);
+  const line = new Line2(geometry, material);
+  line.computeLineDistances();
+  return line;
+}
+
+function addRailRuns(group, samples, closed) {
+  const solidCasing = makeLineMaterial({ color: '#ffffff', linewidth: 8.5 });
+  const dashCasing = makeLineMaterial({
+    color: '#ffffff', linewidth: 8.5, dashed: true,
+    dashSize: 2.4, gapSize: 1.7,
+  });
+  const solidCore = makeLineMaterial({ color: '#59655f', linewidth: 5.4 });
+  const dashCore = makeLineMaterial({
+    color: '#59655f', linewidth: 5.4, dashed: true,
+    dashSize: 2.4, gapSize: 1.7,
+  });
+  for (const run of bridgeRuns(samples, closed)) {
+    const casing = makeRunLine(samples, run, run.bridge ? dashCasing : solidCasing);
+    if (casing) {
+      casing.renderOrder = run.bridge ? 3.62 : 3.5;
+      group.add(casing);
+    }
+    const core = makeRunLine(samples, run, run.bridge ? dashCore : solidCore);
+    if (core) {
+      core.renderOrder = run.bridge ? 5.12 : 5;
+      group.add(core);
     }
   }
-  if (current.length > 1) spans.push(current);
-  return spans;
 }
 
-function createBridgeOverlay(group, plan) {
-  const spans = bridgeSpans(plan.samples || []);
-  if (!spans.length) return;
-  const outlineMat = makeLineMaterial({ color: '#6e6454', linewidth: 19 });
-  const deckMat = makeLineMaterial({ color: '#ead9b5', linewidth: 16 });
-  const dashMat = makeLineMaterial({
-    color: '#5f503d', linewidth: 12, dashed: true,
-    dashSize: 2.4, gapSize: 3.2, transparent: true, opacity: 0.58, depthTest: false,
+function addServiceRuns(group, samples, closed, colorHex, width, order, options = {}) {
+  const base = {
+    color: colorHex,
+    linewidth: width,
+    transparent: true,
+    opacity: options.opacity ?? 0.97,
+    depthTest: options.depthTest ?? true,
+  };
+  const solid = makeLineMaterial(base);
+  const dashed = makeLineMaterial({
+    ...base,
+    dashed: true,
+    dashSize: options.dashSize ?? 2.4,
+    gapSize: options.gapSize ?? 1.7,
   });
-  for (const span of spans) {
-    const outline = makeScreenLine(span, false, outlineMat);
-    outline.renderOrder = 3.55;
-    group.add(outline);
-    const deck = makeScreenLine(span, false, deckMat);
-    deck.renderOrder = 3.7;
-    group.add(deck);
-    const dash = makeScreenLine(span, false, dashMat);
-    dash.renderOrder = 12;
-    group.add(dash);
+  for (const run of bridgeRuns(samples, closed)) {
+    const line = makeRunLine(samples, run, run.bridge ? dashed : solid);
+    if (!line) continue;
+    line.renderOrder = order + (run.bridge ? 0.02 : 0);
+    group.add(line);
   }
 }
-
 export function createRailwayMesh(plan) {
   const group = new THREE.Group();
   group.userData.isRailway = true;
   const samples = plan.samples;
   if (!samples?.length) return group;
 
-  const casingMat = makeLineMaterial({ color: '#ffffff', linewidth: 8.5 });
-  const casing = makeScreenLine(samples, plan.closed, casingMat);
-  casing.renderOrder = 3.5;
-  group.add(casing);
-
-  createBridgeOverlay(group, plan);
-
-  const coreMat = makeLineMaterial({ color: '#59655f', linewidth: 5.4 });
-  const core = makeScreenLine(samples, plan.closed, coreMat);
-  core.renderOrder = 5;
-  group.add(core);
+  addRailRuns(group, samples, plan.closed);
 
   const glowMat = makeLineMaterial({ color: '#59655f', linewidth: 14, transparent: true, opacity: 0, depthTest: false });
   const glow = makeScreenLine(samples, plan.closed, glowMat);
@@ -317,10 +351,7 @@ export function createTrackMesh(plan, colorHex, options = {}) {
   const rank = Math.abs(Number(options.rank) || 0) % 3;
   const width = 4.9 - rank * 0.8;
 
-  const coreMat = makeLineMaterial({ color: colorHex, linewidth: width, transparent: true, opacity: 0.97 });
-  const core = makeScreenLine(samples, plan.closed, coreMat);
-  core.renderOrder = 8 + rank;
-  group.add(core);
+  addServiceRuns(group, samples, plan.closed, colorHex, width, 8 + rank);
 
   const glowMat = makeLineMaterial({ color: colorHex, linewidth: width + 6.5, transparent: true, opacity: 0, depthTest: false });
   const glow = makeScreenLine(samples, plan.closed, glowMat);
@@ -349,15 +380,8 @@ export function createPreviewMesh(plan, colorHex) {
   if (!plan?.samples?.length) return group;
   const samples = plan.samples;
 
-  const haloMat = makeLineMaterial({ color: colorHex, linewidth: 12, transparent: true, opacity: 0.16, depthTest: false });
-  const halo = makeScreenLine(samples, plan.closed, haloMat);
-  halo.renderOrder = 24;
-  group.add(halo);
-
-  const coreMat = makeLineMaterial({ color: colorHex, linewidth: 5, transparent: true, opacity: 0.96, depthTest: false });
-  const core = makeScreenLine(samples, plan.closed, coreMat);
-  core.renderOrder = 25;
-  group.add(core);
+  addServiceRuns(group, samples, plan.closed, colorHex, 12, 24, { opacity: 0.16, depthTest: false });
+  addServiceRuns(group, samples, plan.closed, colorHex, 5, 25, { opacity: 0.96, depthTest: false });
 
   const dotHaloMat = new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false, toneMapped: false });
   const dotMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false, toneMapped: false });

@@ -41,6 +41,7 @@ export class Game {
   constructor() {
     this.money = 20000;
     this.infiniteFunds = false;
+    this.instantRnd = false;
     this.totalMinutes = 7 * 60 + 20;
     this.stations = [];
     this.railways = [];
@@ -93,6 +94,7 @@ export class Game {
   newGame() {
     this.money = 20000;
     this.infiniteFunds = false;
+    this.instantRnd = false;
     this.totalMinutes = 7 * 60 + 20;
     this.stations = [];
     this.railways = [];
@@ -128,13 +130,28 @@ export class Game {
 
   redeemGiftCode(rawCode) {
     const code = String(rawCode || '').trim();
-    if (code !== '2026123') return { ok: false, reason: '礼品码无效或已过期' };
-    if (this.infiniteFunds) return { ok: true, message: '无限资金已生效' };
-    this.infiniteFunds = true;
-    this.money = 100000000;
-    this.call('toast', '礼品码兑换成功：资金无限', 'objective');
-    this.call('uiRefresh', true);
-    return { ok: true, message: '兑换成功 · 运营资金无限' };
+    if (code === '2026123') {
+      if (this.infiniteFunds) return { ok: true, message: '无限资金已生效' };
+      this.infiniteFunds = true;
+      this.money = 100000000;
+      this.call('toast', '礼品码兑换成功：资金无限', 'objective');
+      this.call('uiRefresh', true);
+      return { ok: true, message: '兑换成功 · 运营资金无限' };
+    }
+    if (code === '2026456') {
+      if (!this.instantRnd) this.instantRnd = true;
+      let completed = 0;
+      for (const project of this.rndProjects) {
+        if (project.status !== 'active') continue;
+        project.end = this.totalMinutes;
+        this._completeRnd(project);
+        completed++;
+      }
+      this.call('toast', completed ? '礼品码生效：进行中的研发已瞬间完成' : '礼品码兑换成功：研发瞬间完成', 'objective');
+      this.call('uiRefresh', true);
+      return { ok: true, message: completed ? '研发瞬间完成 · 进行中项目已交付' : '兑换成功 · 研发无需等待' };
+    }
+    return { ok: false, reason: '礼品码无效或已过期' };
   }
 
   _spawnStarterStations() {
@@ -509,6 +526,41 @@ export class Game {
     return { ok: true, refund };
   }
 
+  _serviceRouteFromEdges(pathEdges, options = {}) {
+    if (!pathEdges?.length) return { ok: false, reason: '线路拼接失败' };
+    const plan = composeServicePlan(pathEdges, (id) => this.getStation(id));
+    if (!plan || plan.servedStations.length < 2) return { ok: false, reason: '线路拼接失败' };
+    const stops = plan.servedStations
+      .map((s) => ({ ...s, station: this.getStation(s.stationId) }))
+      .filter((s) => s.station);
+    const fullStops = [];
+    for (const stop of stops) {
+      const station = this.getStation(stop.stationId);
+      if (!station) continue;
+      const used = this.getStationLineCount(station.id);
+      const limit = this.getStationLineLimit(station);
+      if (!options.ignoreCapacity && used >= limit) {
+        return { ok: false, reason: `${station.name} 的站台接入已满（${limit} 条），请扩建车站或改线` };
+      }
+      fullStops.push({ ...stop, station });
+    }
+    const fromStation = this.getStation(pathEdges[0].from);
+    const closed = Boolean(plan.closed);
+    const toStation = closed ? fromStation : this.getStation(pathEdges[pathEdges.length - 1].to);
+    return {
+      ok: true,
+      plan,
+      stops: fullStops,
+      fromStation,
+      toStation,
+      closed,
+      railwayIds: plan.railwayIds,
+      length: plan.length,
+      cost: Math.max(40, Math.round(plan.length * 0.42)),
+      edges: pathEdges,
+    };
+  }
+
   previewServiceRoute(startId, endId, closed = false, options = {}) {
     const start = this.getStation(startId);
     const end = this.getStation(endId);
@@ -526,39 +578,45 @@ export class Game {
           : '两座车站之间没有连通的铁路，请先补铺缺失区段',
       };
     }
-    const plan = composeServicePlan(path.edges, (id) => this.getStation(id));
-    if (!plan || plan.servedStations.length < 2) return { ok: false, reason: '线路拼接失败' };
-    const stops = plan.servedStations
-      .map((s) => ({ ...s, station: this.getStation(s.stationId) }))
-      .filter((s) => s.station);
-    const fullStops = [];
-    for (const stop of stops) {
-      const station = this.getStation(stop.stationId);
-      if (!station) continue;
-      const used = this.getStationLineCount(station.id);
-      const limit = this.getStationLineLimit(station);
-      if (!options.ignoreCapacity && used >= limit) {
-        return { ok: false, reason: `${station.name} 的站台接入已满（${limit} 条），请扩建车站或改线` };
+    return this._serviceRouteFromEdges(path.edges, options);
+  }
+
+  previewOrderedServiceRoute(stationIds, options = {}) {
+    const ids = (stationIds || []).map((id) => String(id));
+    const closed = Boolean(options.closed);
+    if (ids.length < 2) return { ok: false, reason: '至少按顺序选择两座车站' };
+    if (closed && ids.length < 3) return { ok: false, reason: '闭环线路至少需要按顺序选择三座车站' };
+    if (new Set(ids).size !== ids.length) return { ok: false, reason: '同一条线路不能重复经过同一车站' };
+    const stations = ids.map((id) => this.getStation(id));
+    if (stations.some((s) => !s)) return { ok: false, reason: '有车站已不存在，请重新选站' };
+    if (!this.railways.length) return { ok: false, reason: '还没有铁路，请先铺设铁路' };
+    const graph = this.getRailGraph();
+    const pairs = [];
+    for (let i = 0; i < ids.length - 1; i++) pairs.push([ids[i], ids[i + 1]]);
+    if (closed) pairs.push([ids[ids.length - 1], ids[0]]);
+    const pathEdges = [];
+    for (const [from, to] of pairs) {
+      const path = findShortestRoute(graph.adjacency, from, to);
+      if (!path) {
+        const a = this.getStation(from)?.name || '车站';
+        const b = this.getStation(to)?.name || '车站';
+        return { ok: false, reason: `${a} 与 ${b} 之间没有连通铁路` };
       }
-      fullStops.push({ ...stop, station });
+      pathEdges.push(...path.edges);
     }
-    const fromStation = this.getStation(path.edges[0].from);
-    const toStation = closed || startId === endId
-      ? fromStation
-      : this.getStation(path.edges[path.edges.length - 1].to);
-    const routeCost = Math.max(40, Math.round(plan.length * 0.42));
-    return {
-      ok: true,
-      plan,
-      stops: fullStops,
-      fromStation,
-      toStation,
-      closed: Boolean(closed || startId === endId),
-      railwayIds: plan.railwayIds,
-      length: plan.length,
-      cost: routeCost,
-      edges: path.edges,
-    };
+    if (closed) {
+      const usedEdges = new Set();
+      for (const edge of pathEdges) {
+        if (usedEdges.has(edge.id) || usedEdges.has(edge.twinId)) {
+          return { ok: false, reason: '闭环线路不能沿同一段铁路原路折返，请补全环线铁路' };
+        }
+        usedEdges.add(edge.id);
+      }
+    }
+    const route = this._serviceRouteFromEdges(pathEdges, { ...options, ignoreCapacity: Boolean(options.ignoreCapacity) });
+    if (!route.ok) return route;
+    if (closed && !route.closed) return { ok: false, reason: '铁路网无法回到起点，请补全环线铁路' };
+    return route;
   }
 
   _surfaceLineName(stops, closed) {
@@ -575,8 +633,13 @@ export class Game {
     return this._uniqueLineName(this._surfaceLineName(route.stops, route.closed));
   }
 
-  buildServiceLine(startId, endId, rawName = '', closed = false) {
-    const route = this.previewServiceRoute(startId, endId, closed);
+  previewOrderedServiceName(stationIds, closed = false) {
+    const route = this.previewOrderedServiceRoute(stationIds, { closed, ignoreCapacity: true });
+    if (!route.ok) return '';
+    return this._uniqueLineName(this._surfaceLineName(route.stops, route.closed));
+  }
+
+  _commitServiceLine(route, rawName = '') {
     if (!route.ok) return route;
     if (!this.infiniteFunds && this.money < route.cost) {
       return { ok: false, reason: `开行准备费不足，还差 ${Math.round(route.cost - this.money).toLocaleString('zh-CN')} 万` };
@@ -620,6 +683,18 @@ export class Game {
     return { ok: true, line };
   }
 
+  buildServiceLine(startId, endId, rawName = '', closed = false) {
+    const route = this.previewServiceRoute(startId, endId, closed);
+    if (!route.ok) return route;
+    return this._commitServiceLine(route, rawName);
+  }
+
+  buildOrderedServiceLine(stationIds, rawName = '', closed = false) {
+    const route = this.previewOrderedServiceRoute(stationIds, { closed });
+    if (!route.ok) return route;
+    return this._commitServiceLine(route, rawName);
+  }
+
   renameLine(id, rawName) {
     const line = this.getLine(id);
     if (!line) return { ok: false, reason: '线路不存在' };
@@ -652,16 +727,23 @@ export class Game {
   }
 
   getRndQuote(spec = {}) {
-    const speed = clamp(Math.round(Number(spec.speed) || 300), 200, 420);
-    const capacity = clamp(Math.round(Number(spec.capacity) || 560), 300, 800);
+    const speedInput = Number(spec.speed);
+    const capacityInput = Number(spec.capacity);
+    const speed = Math.max(200, Math.round(Number.isFinite(speedInput) && speedInput > 0 ? speedInput : 320));
+    const capacity = Math.max(300, Math.round(Number.isFinite(capacityInput) && capacityInput > 0 ? capacityInput : 560));
     const cars = clamp(Math.round(Number(spec.cars) || 4), 3, 6);
     const shape = ['streamlined', 'classic', 'metro', 'maglev'].includes(spec.shape) ? spec.shape : 'streamlined';
     const color = /^#[0-9a-f]{6}$/i.test(spec.color || '') ? spec.color : '#3f7b76';
-    const budget = roundTo(1200 + (speed - 200) * 9 + (capacity - 300) * 2.6 + (cars - 3) * 180, 10);
-    const duration = clamp(Math.round(180 + (speed - 200) * 1.4 + (capacity - 300) * 0.25 + (cars - 3) * 30), 180, 600);
-    const productionPrice = roundTo(budget * 0.78 + 380, 10);
+    // Speed and capacity have no hard ceiling. Both budget and lead time grow
+    // exponentially as either value moves above the 320 km/h / 560-seat baseline.
+    const exp = (value) => Math.exp(Math.min(700, Math.max(-20, value)));
+    const budgetRaw = 2960 * exp((speed - 320) / 300) * exp((capacity - 560) / 850) + (cars - 3) * 180;
+    const budget = Math.min(Number.MAX_SAFE_INTEGER, roundTo(Number.isFinite(budgetRaw) ? budgetRaw : Number.MAX_SAFE_INTEGER, 10));
+    const durationRaw = (413 + (cars - 3) * 30) * exp((speed - 320) / 360) * exp((capacity - 560) / 1000);
+    const duration = this.instantRnd ? 0 : Math.max(120, Math.min(Number.MAX_SAFE_INTEGER - this.totalMinutes, Math.round(Number.isFinite(durationRaw) ? durationRaw : Number.MAX_SAFE_INTEGER)));
+    const productionPrice = Math.min(Number.MAX_SAFE_INTEGER, roundTo(budget * 0.78 + 380, 10));
     const upkeep = Math.round(18 + speed * 0.085 + capacity * 0.035 + cars * 3);
-    return { speed, capacity, cars, shape, color, budget, duration, productionPrice, upkeep };
+    return { speed, capacity, cars, shape, color, budget, duration, productionPrice, upkeep, instant: Boolean(this.instantRnd) };
   }
 
   startRnd(spec = {}) {
@@ -697,9 +779,14 @@ export class Game {
     };
     this.rndProjects.push(project);
     this.call('rndStarted', project);
-    this.call('toast', `研发立项：${project.name} · 预计 ${Math.round(project.duration / 60)} 小时`, 'objective');
+    if (this.instantRnd) {
+      project.end = this.totalMinutes;
+      this._completeRnd(project);
+    } else {
+      this.call('toast', `研发立项：${project.name} · 预计 ${Math.round(project.duration / 60)} 小时`, 'objective');
+    }
     this.call('uiRefresh');
-    return { ok: true, project, quote };
+    return { ok: true, project, quote, instant: this.instantRnd };
   }
 
   _completeRnd(project) {
@@ -1345,6 +1432,7 @@ export class Game {
       v: 3,
       money: this.money,
       infiniteFunds: this.infiniteFunds,
+      instantRnd: this.instantRnd,
       totalMinutes: this.totalMinutes,
       nextId: this.nextId,
       stats: { ...this.stats },
@@ -1408,6 +1496,7 @@ export class Game {
     if (!data || (data.v !== 2 && data.v !== 3)) return false;
     this.money = data.money;
     this.infiniteFunds = Boolean(data.infiniteFunds);
+    this.instantRnd = Boolean(data.instantRnd);
     this.totalMinutes = data.totalMinutes;
     this.nextId = data.nextId || 1;
     this.stats = { ...this.stats, ...data.stats };

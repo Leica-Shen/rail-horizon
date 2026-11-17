@@ -1982,6 +1982,7 @@ body.view-2d { background: #fff; }
 .modal-error { min-height: 15px; color: var(--accent); font-size: 8.5px; margin-top: 7px; }
 
 .swatch.railway { background: #59655f; height: 4px; width: 18px; }
+.swatch.bridge { background: repeating-linear-gradient(90deg, #59655f 0 4px, transparent 4px 7px); height: 4px; width: 18px; border-radius: 1px; }
 .swatch.route { background: var(--accent); height: 4px; width: 18px; }
 body.hide-city-labels .city-marker { display: none; }
 .map-legend { background: rgba(255,255,255,.55) !important; }
@@ -2000,3 +2001,122 @@ body.hide-city-labels .city-marker { display: none; }
   -webkit-backdrop-filter: none !important;
 }
 .inspector { background: rgba(255, 255, 255, 0.78) !important; }
+
+/* ---------- Ordered service line selection ---------- */
+.station-order {
+  position: absolute;
+  left: 50%;
+  top: -6px;
+  transform: translate(-50%, -50%);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #fffdf6;
+  color: #fffdf6;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 2px 7px rgba(44, 55, 48, .2);
+  z-index: 4;
+}
+.station-label.service-picked .station-order { display: flex; }
+.station-label.service-picked .station-marker {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(217, 88, 63, .16), 0 2px 7px rgba(30, 43, 38, .18);
+}
+.station-label.service-picked .station-card {
+  background: #fffaf4;
+  border-color: rgba(217, 88, 63, .42);
+}
+.station-label.service-picked .station-name { color: #9f4430; }
+.station-label.service-first .station-marker { box-shadow: 0 0 0 4px rgba(217, 88, 63, .2), 0 2px 7px rgba(30, 43, 38, .18); }
+.station-label.service-last .station-order { background: #2f6d50; }
+.world-labels.mode-service .station-label:not(.service-picked) { opacity: .72; }
+.world-labels.mode-service .station-label:hover { opacity: 1; }
+.service-stop-sequence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 11px;
+  background: rgba(244, 239, 228, .64);
+  border: 1px solid rgba(36, 51, 44, .07);
+}
+.service-stop-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.service-stop-chip b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+}
+.service-stop-arrow { color: rgba(36, 51, 44, .34); font-size: 12px; }
+.service-route-kind {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(247, 244, 235, .82);
+  border: 1px solid rgba(36, 51, 44, .07);
+  font-size: 9px;
+}
+.service-route-kind span { font-size: 7px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.service-route-kind strong { font-size: 10px; color: var(--ink); }
+.service-route-kind small { font-size: 7.5px; color: var(--muted); }
+.rnd-note {
+  margin: 2px 0 11px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(247, 243, 232, .72);
+  border: 1px solid rgba(36, 51, 44, .06);
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.6;
+}
+.rnd-note strong { color: var(--accent); font-weight: 600; }
+#rnd-speed, #rnd-capacity {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.top-actions .icon-button[data-action="new-save"] { color: var(--ink-soft); }
+@media (max-width: 640px) {
+  .top-actions .icon-button[data-action="new-save"] { display: none; }
+  body.service-mode .build-bar { bottom: 14px; }
+}
+.station-label { position: relative; }
+
+@media (max-width: 640px) {
+  .build-bar {
+    width: calc(100vw - 24px);
+    max-width: none;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .build-metrics { gap: 10px; }
+  .build-metric { flex: 1; min-width: 0; white-space: nowrap; }
+  .build-metric span, .build-metric strong { white-space: nowrap; }
+  .build-actions { margin-left: auto; }
+  .build-submit, .build-cancel { height: 34px; padding: 0 10px; }
+  body.service-mode .build-bar { bottom: 14px; }
+}

@@ -151,6 +151,14 @@ const trackState = {
   issue: null,
 };
 
+const serviceState = {
+  stationIds: [],
+  closed: false,
+  route: null,
+  previewGroup: null,
+  issue: null,
+};
+
 let stationGhost = null;
 let pointerDown = null;
 let pointerMoved = false;
@@ -601,6 +609,20 @@ const handlers = {
   selectRailway(id) {
     selectRailway(id);
   },
+  startServiceLine() {
+    if (!game.railways.length) {
+      ui.toast('还没有铁路设施，请先铺设铁路', 'warning');
+      return false;
+    }
+    const graph = game.getRailGraph();
+    const connected = game.stations.filter((st) => graph.adjacency.has(st.id));
+    if (connected.length < 2) {
+      ui.toast('铁路网至少需要两座接入车站', 'warning');
+      return false;
+    }
+    setTool('service');
+    return true;
+  },
   createServiceLine(startId, endId, name, closed) {
     const res = game.buildServiceLine(startId, endId, name, closed);
     if (!res.ok) {
@@ -611,6 +633,20 @@ const handlers = {
     syncSelectionVisuals();
     scheduleSave();
     return res;
+  },
+  createOrderedServiceLine(stationIds, name, closed) {
+    const res = game.buildOrderedServiceLine(stationIds, name, closed);
+    if (!res.ok) {
+      ui.toast(res.reason, 'warning');
+      return res;
+    }
+    ui.selectLine(res.line.id);
+    syncSelectionVisuals();
+    scheduleSave();
+    return res;
+  },
+  finishServiceLine() {
+    finishServiceLine();
   },
   renameLine(id, name) {
     const res = game.renameLine(id, name);
@@ -711,6 +747,7 @@ const handlers = {
   resetGame() {
     try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ }
     clearActiveBuild();
+    setTool('select');
     game.newGame();
     game.paused = false;
     speed = 1;
@@ -740,6 +777,8 @@ labelManager = new LabelManager(
       if (!station) return;
       if (currentTool === 'track') {
         activateTrackStation(station);
+      } else if (currentTool === 'service') {
+        activateServiceStation(station);
       } else if (currentTool === 'station') {
         ui.toast('这里已有车站，请在地图空白处选择站址', 'info');
       } else {
@@ -751,6 +790,10 @@ labelManager = new LabelManager(
       handlers.focusMap(x, z, 92);
     },
     stationHover(id, entering) {
+      if (currentTool === 'service') {
+        setCursor(entering ? 'pointer' : 'crosshair');
+        return;
+      }
       if (currentTool !== 'track') return;
       const station = game.getStation(id);
       if (!station) return;
@@ -933,6 +976,7 @@ function setGhostColor(valid) {
 
 function clearActiveBuild() {
   if (stationGhost) stationGhost.visible = false;
+  clearServiceMode();
   if (trackState.previewGroup) {
     fxRoot.remove(trackState.previewGroup);
     disposeObject(trackState.previewGroup);
@@ -977,6 +1021,127 @@ function startTrackMode() {
   }
 }
 
+function removeServicePreview() {
+  if (!serviceState.previewGroup) return;
+  fxRoot.remove(serviceState.previewGroup);
+  disposeObject(serviceState.previewGroup);
+  serviceState.previewGroup = null;
+}
+
+function syncServiceSelection() {
+  labelManager?.setServiceSelection(serviceState.stationIds, serviceState.closed);
+}
+
+function refreshServiceDraft() {
+  const ids = serviceState.stationIds;
+  const route = ids.length >= 2
+    ? game.previewOrderedServiceRoute(ids, { closed: serviceState.closed, ignoreCapacity: true })
+    : null;
+  serviceState.route = route;
+  serviceState.issue = route && !route.ok ? route.reason : null;
+  removeServicePreview();
+  if (route?.ok) {
+    serviceState.previewGroup = createPreviewMesh(route.plan, '#a65f49');
+    fxRoot.add(serviceState.previewGroup);
+  }
+  syncServiceSelection();
+  ui.updateServiceDraft({
+    stationIds: ids,
+    closed: serviceState.closed,
+    route,
+    issue: serviceState.issue,
+  });
+}
+
+function startServiceMode() {
+  if (window.innerWidth <= 960) ui.closeInspector();
+  serviceState.stationIds = [];
+  serviceState.closed = false;
+  serviceState.route = null;
+  serviceState.issue = null;
+  removeServicePreview();
+  syncServiceSelection();
+  ui.updateServiceDraft({ stationIds: [], closed: false, route: null });
+  ui.toast('运营线路：按顺序点击车站；再次点击起点站可形成闭环', 'info');
+}
+
+function clearServiceMode() {
+  removeServicePreview();
+  serviceState.stationIds = [];
+  serviceState.closed = false;
+  serviceState.route = null;
+  serviceState.issue = null;
+  labelManager?.setServiceSelection([], false);
+}
+
+function activateServiceStation(station) {
+  if (!station || currentTool !== 'service') return;
+  if (serviceState.closed) {
+    ui.toast('闭环线路已形成，请点击“完成环线”', 'info');
+    return;
+  }
+  const ids = serviceState.stationIds;
+  if (!ids.length) {
+    if (!game.getRailGraph().adjacency.has(station.id)) {
+      ui.toast(`${station.name} 还没有接入铁路`, 'warning');
+      return;
+    }
+    ids.push(station.id);
+    refreshServiceDraft();
+    ui.toast(`线路起点：${station.name} · 继续点击下一座车站`, 'info');
+    return;
+  }
+  if (station.id === ids[ids.length - 1]) {
+    ui.toast('这里已经是当前线路的最后一站', 'info');
+    return;
+  }
+  if (station.id === ids[0]) {
+    if (ids.length < 3) {
+      ui.toast('闭环线路至少需要三座车站', 'warning');
+      return;
+    }
+    const check = game.previewOrderedServiceRoute(ids, { closed: true, ignoreCapacity: true });
+    if (!check.ok) {
+      ui.toast(check.reason, 'warning');
+      return;
+    }
+    serviceState.closed = true;
+    refreshServiceDraft();
+    ui.toast('闭环线路已形成，点击“完成环线”确认', 'success');
+    return;
+  }
+  if (ids.includes(station.id)) {
+    ui.toast('同一条线路不能重复经过同一车站', 'warning');
+    return;
+  }
+  const check = game.previewOrderedServiceRoute([...ids, station.id], { closed: false, ignoreCapacity: true });
+  if (!check.ok) {
+    ui.toast(check.reason, 'warning');
+    return;
+  }
+  ids.push(station.id);
+  refreshServiceDraft();
+  ui.toast(`已按顺序加入 ${station.name}`, 'info');
+}
+
+function finishServiceLine() {
+  if (currentTool !== 'service') return;
+  if (serviceState.stationIds.length < 2) {
+    ui.toast('至少按顺序选择两座车站', 'warning');
+    return;
+  }
+  const route = game.previewOrderedServiceRoute(serviceState.stationIds, { closed: serviceState.closed });
+  if (!route.ok) {
+    ui.toast(route.reason || '线路暂不满足开行条件', 'warning');
+    refreshServiceDraft();
+    return;
+  }
+  const ids = serviceState.stationIds.slice();
+  const closed = serviceState.closed;
+  setTool('select');
+  ui.showServiceConfirm(route, ids, closed);
+}
+
 function setTool(tool) {
   if (tool === currentTool && tool !== 'select' && tool !== 'lines' && tool !== 'fleet') {
     // Keep active; still reset a half-finished action when clicking the same tool.
@@ -997,6 +1162,7 @@ function setTool(tool) {
     trackState.canFinish = false;
   }
   if (tool !== 'station' && stationGhost) stationGhost.visible = false;
+  if (tool !== 'service') clearServiceMode();
   currentTool = tool;
   ui.hideBuildBar();
   ui.setTool(tool);
@@ -1008,6 +1174,9 @@ function setTool(tool) {
     startTrackMode();
     setCursor('crosshair');
     ui.updateTrackDraft({ anchors: 0 });
+  } else if (tool === 'service') {
+    startServiceMode();
+    setCursor('pointer');
   } else {
     setCursor('default');
   }
@@ -1244,6 +1413,8 @@ function updateHover(e) {
   } else if (currentTool === 'track') {
     buildTrackPlanForHover(performance.now());
     setCursor(station ? 'pointer' : 'crosshair');
+  } else if (currentTool === 'service') {
+    setCursor(station ? 'pointer' : 'crosshair');
   } else {
     if (station || pickLine(e) || pickRailway(e)) setCursor('pointer');
     else setCursor(isPanning2D ? 'grabbing' : 'default');
@@ -1328,6 +1499,14 @@ function finishTrack() {
 function handleCanvasClick(e) {
   if (ui.isModalOpen()) return;
   const station = pickStation(e);
+  if (currentTool === 'service') {
+    if (!station) {
+      ui.toast('请按顺序点击车站建立运营线路', 'info');
+      return;
+    }
+    activateServiceStation(station);
+    return;
+  }
   if (currentTool === 'station') {
     const point = pickGround(e);
     if (!point) return;
@@ -1782,7 +1961,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
-    if (currentTool === 'track' || currentTool === 'station') setTool('select');
+    if (currentTool === 'track' || currentTool === 'station' || currentTool === 'service') setTool('select');
     return;
   }
   if (e.code === 'Space') {
@@ -1793,6 +1972,24 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && currentTool === 'track') {
     e.preventDefault();
     finishTrack();
+    return;
+  }
+  if (e.key === 'Enter' && currentTool === 'service') {
+    e.preventDefault();
+    finishServiceLine();
+    return;
+  }
+  if (e.key === 'Backspace' && currentTool === 'service' && serviceState.stationIds.length > 0) {
+    e.preventDefault();
+    if (serviceState.closed) {
+      serviceState.closed = false;
+      refreshServiceDraft();
+      ui.toast('已重新打开闭环，可继续添加车站', 'info');
+    } else {
+      const removed = serviceState.stationIds.pop();
+      refreshServiceDraft();
+      ui.toast(`已撤销 ${game.getStation(removed)?.name || '上一站'}`, 'info');
+    }
     return;
   }
   if (e.key === 'Backspace' && currentTool === 'track' && trackState.anchors.length > 0) {
