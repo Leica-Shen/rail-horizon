@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#e9e4d6" />
+  <title>轨界 RAILSCAPE · 铁路规划与车组研发</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23131d18'/%3E%3Cpath d='M16 46c12 0 8-29 20-29 7 0 10 8 12 16' fill='none' stroke='%23f4ecdc' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='48' cy='33' r='4.5' fill='%23d9583f'/%3E%3Ccircle cx='16' cy='46' r='3' fill='%23f4ecdc'/%3E%3C/svg%3E" />
+  <meta name="description" content="在无边界等高线地图上铺设共享铁路、组合运营线路、研发车组，经营属于你的高速铁路网络。" />
+</head>
+<body>
+  <div id="app">
+    <div class="sky" aria-hidden="true"></div>
+    <div id="canvas-wrap"><canvas id="scene"></canvas></div>
+    <div class="vignette" aria-hidden="true"></div>
+    <div class="weather-layer" aria-hidden="true"></div>
+    <div id="world-labels" class="world-labels" aria-hidden="true"></div>
+    <div id="vehicle-layer" class="vehicle-layer" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-mark">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="5" width="38" height="38" rx="12" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".28"/><path d="M12 35c9 0 6-22 15-22 6 0 8 6 9 12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M12 29c8 0 12-13 20-13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="2 4" opacity=".48"/><circle cx="36" cy="25" r="3.4" fill="var(--accent)"/><circle cx="12" cy="35" r="2.3" fill="currentColor"/></svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-title">轨界<em>RAILSCAPE</em></div>
+          <p>路网规划 · 模拟经营</p>
+        </div>
+      </div>
+
+      <div class="network-stats glass">
+        <div class="stat stat-main">
+          <span class="stat-label">运营资金</span>
+          <strong id="stat-money">2.00<small>亿</small></strong>
+          <span class="stat-sub" id="stat-cashflow">今日营收 +0 万</span>
+        </div>
+        <div class="stat-rule"></div>
+        <div class="stat">
+          <span class="stat-label">累计客流</span>
+          <strong id="stat-delivered">0<small>人次</small></strong>
+          <span class="stat-sub">准点率 <em id="stat-punctuality">99.2%</em></span>
+        </div>
+        <div class="stat stat-network">
+          <span class="stat-label">在营路网</span>
+          <strong id="stat-network">0<small>km</small></strong>
+          <span class="stat-sub"><em id="stat-lines">0</em> 条线路 · <em id="stat-trains">0</em> 列车</span>
+        </div>
+        <div class="stat stat-waiting">
+          <span class="stat-label">站内候车</span>
+          <strong id="stat-waiting">0<small>人</small></strong>
+          <span class="stat-sub">今日发送 <em id="stat-today">0</em> 人</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button class="clock-chip" id="clock-chip" title="打开运营面板">
+          <span class="clock-time" id="clock-time">07:20</span>
+          <span class="clock-meta"><span id="clock-day">第 1 天 · 周一</span><em id="clock-period">早高峰</em></span>
+        </button>
+        <div class="speed-control glass" role="group" aria-label="时间速度">
+          <button data-speed="0" title="暂停 / 继续 (空格)" aria-label="暂停"><svg class="ic"><use href="#i-pause"></use></svg></button>
+          <button data-speed="1" class="active" title="1 倍速">1×</button>
+          <button data-speed="2" title="2 倍速">2×</button>
+          <button data-speed="4" title="4 倍速">4×</button>
+        </div>
+        <button class="icon-button" data-action="help" title="玩法说明" aria-label="玩法说明"><svg class="ic"><use href="#i-help"></use></svg></button>
+        <button class="icon-button" data-action="gift" title="兑换礼品码" aria-label="兑换礼品码"><svg class="ic"><use href="#i-gift"></use></svg></button>
+        <button class="icon-button" data-action="save" title="保存进度" aria-label="保存进度"><svg class="ic"><use href="#i-save"></use></svg></button>
+      </div>
+    </header>
+
+    <nav class="toolrail" aria-label="建设工具">
+      <button class="tool active" data-tool="select" title="选择与查看 (V)">
+        <svg class="ic"><use href="#i-cursor"></use></svg><span>选择</span>
+      </button>
+      <button class="tool" data-tool="station" title="建设车站 (S)">
+        <svg class="ic"><use href="#i-station"></use></svg><span>建站</span>
+      </button>
+      <button class="tool" data-tool="track" title="铺设铁路 (T)">
+        <svg class="ic"><use href="#i-rail"></use></svg><span>铺轨</span>
+      </button>
+      <button class="tool" data-tool="lines" title="线路总览 (L)">
+        <svg class="ic"><use href="#i-route"></use></svg><span>线路</span>
+      </button>
+      <button class="tool" data-tool="fleet" title="车队管理 (F)">
+        <svg class="ic"><use href="#i-train"></use></svg><span>车队</span>
+      </button>
+      <div class="rail-rule"></div>
+      <button class="tool tool-small" data-action="home-view" title="回到云川枢纽">
+        <svg class="ic"><use href="#i-target"></use></svg><span>归位</span>
+      </button>
+      <button class="tool tool-small" data-action="layers" title="切换地图标注">
+        <svg class="ic"><use href="#i-layers"></use></svg><span>图层</span>
+      </button>
+    </nav>
+
+    <aside class="inspector open" id="inspector" aria-label="运营详情"></aside>
+
+    <button class="event-banner" id="event-banner" hidden>
+      <span class="event-pulse"></span>
+      <span class="event-copy"><em>运营事件</em><strong id="event-title"></strong></span>
+      <span class="event-remain" id="event-remain">02:00</span>
+    </button>
+
+    <div class="map-legend glass" id="map-legend">
+      <span><i class="swatch elevation"></i>高度</span>
+      <span><i class="swatch railway"></i>铁路</span>
+      <span><i class="swatch route"></i>运营线路</span>
+      <span><i class="swatch river"></i>河流</span>
+      <span class="legend-sep"></span>
+      <span class="legend-coord" id="legend-coord">云川 · E 000 / N 000</span>
+    </div>
+    <div class="map-hint" id="map-hint">拖拽平移 · 滚轮缩放 · 双击放大 · 点击车站查看</div>
+    <div class="scalebar" id="scalebar"><i></i><span>25 km</span></div>
+    <div class="map-controls" aria-label="地图缩放">
+      <button data-map-action="zoom-in" title="放大" aria-label="放大"><svg class="ic"><use href="#i-plus"></use></svg></button>
+      <button data-map-action="zoom-out" title="缩小" aria-label="缩小"><span class="minus-mark"></span></button>
+      <span class="map-rule"></span>
+      <button data-map-action="reset" title="回到云川" aria-label="回到云川"><svg class="ic"><use href="#i-target"></use></svg></button>
+    </div>
+
+    <div class="build-bar" id="build-bar" hidden>
+      <div class="build-leading"><span class="build-kicker" id="build-kicker">STATION</span><strong id="build-title">新建车站</strong></div>
+      <div class="build-metrics" id="build-metrics"></div>
+      <div class="build-actions">
+        <button class="build-submit" id="build-submit" hidden>完成铺轨</button>
+        <button class="build-cancel" id="build-cancel">取消 <kbd>Esc</kbd></button>
+      </div>
+    </div>
+
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+    <div class="modal-root" id="modal-root"></div>
+
+    <div class="loading-screen" id="loading-screen">
+      <div class="loading-mark"><svg viewBox="0 0 40 40"><path d="M10 31 20 9l10 22M14.5 23h11M8 34h24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></div>
+      <div class="loading-copy"><strong>轨界</strong><span>正在勘测地形与河谷…</span></div>
+    </div>
+  </div>
+
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-cursor" viewBox="0 0 24 24"><path d="m5 3 14 8.5-6.1 1.2L9.8 19 5 3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-station" viewBox="0 0 24 24"><path d="M4 20V9l8-5 8 5v11M4 20h16M9 20v-5h6v5M7 10h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-rail" viewBox="0 0 24 24"><path d="M7 3 4 21M17 3l3 18M5 8h14M5 14h14M8 3h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="18" cy="6" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 16c2-5 4-2 5-5s2-3 3-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="2.4 2.2"/></symbol>
+    <symbol id="i-train" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="15" rx="4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5 10h14M8 21l2-3M16 21l-2-3M9 6.2h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="8.5" cy="14" r="1" fill="currentColor"/><circle cx="15.5" cy="14" r="1" fill="currentColor"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2V6ZM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.7 9a2.4 2.4 0 1 1 3.2 2.3c-.8.3-.9 1-.9 1.8M12 17.2v.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-gift" viewBox="0 0 24 24"><path d="M4 11h16v9H4v-9ZM3 8h18v3H3V8ZM12 8v12M12 8c-1.6 0-4.8-.6-4.8-2.8C7.2 3.4 9 3 9.8 3c1.5 0 2.2 2.3 2.2 5Zm0 0c1.6 0 4.8-.6 4.8-2.8C16.8 3.4 15 3 14.2 3 12.7 3 12 5.3 12 8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5V3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 3v6h8V3M8 21v-7h8v7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7V5Z" fill="currentColor"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 9.5 12 14l3.5-4.5M12 14v4M9.5 12.5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.1" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 20c0-3.2 2.4-5.6 5.5-5.6s5.5 2.4 5.5 5.6M16 5.4a3 3 0 0 1 0 5.7M17 14.7c2.1.5 3.5 2.4 3.5 5.3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v5.2l3.4 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-target-arrow" viewBox="0 0 24 24"><path d="M20 4 10 14M20 4l-6 16-4-6-6-4 16-6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-upgrade" viewBox="0 0 24 24"><path d="m12 4 7 7h-4v8H9v-8H5l7-7Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 3h6l1 4H8l1-4ZM7 7l1 14h8l1-14M10 11v6M14 11v6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-mountain" viewBox="0 0 24 24"><path d="m3 20 6.2-11 4 6 2.1-3L21 20H3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m7 12 2.2 2 2-1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-bridge" viewBox="0 0 24 24"><path d="M3 17h18M5 17V9m14 8V9M5 12c4-5 10-5 14 0M8 17v-3M12 17v-4M16 17v-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 11v5M12 8v.1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  </svg>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
