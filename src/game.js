@@ -42,6 +42,7 @@ export class Game {
     this.money = 20000;
     this.infiniteFunds = false;
     this.instantRnd = false;
+    this.researchPanelUnlocked = false;
     this.totalMinutes = 7 * 60 + 20;
     this.stations = [];
     this.railways = [];
@@ -95,6 +96,7 @@ export class Game {
     this.money = 20000;
     this.infiniteFunds = false;
     this.instantRnd = false;
+    this.researchPanelUnlocked = false;
     this.totalMinutes = 7 * 60 + 20;
     this.stations = [];
     this.railways = [];
@@ -150,6 +152,13 @@ export class Game {
       this.call('toast', completed ? '礼品码生效：进行中的研发已瞬间完成' : '礼品码兑换成功：研发瞬间完成', 'objective');
       this.call('uiRefresh', true);
       return { ok: true, message: completed ? '研发瞬间完成 · 进行中项目已交付' : '兑换成功 · 研发无需等待' };
+    }
+    if (code === '1232026') {
+      if (this.researchPanelUnlocked) return { ok: true, message: '科研面板已启用' };
+      this.researchPanelUnlocked = true;
+      this.call('toast', '礼品码兑换成功：科研面板已启用', 'objective');
+      this.call('uiRefresh', true);
+      return { ok: true, message: '兑换成功 · 科研面板已启用' };
     }
     return { ok: false, reason: '礼品码无效或已过期' };
   }
@@ -268,8 +277,8 @@ export class Game {
     return STATION_TYPES[id] || STATION_TYPES.intercity;
   }
 
-  getStationLineCount(stationId) {
-    return this.lines.filter((l) => l.stops.some((s) => s.stationId === stationId)).length;
+  getStationLineCount(stationId, excludeLineId = null) {
+    return this.lines.filter((l) => l.id !== excludeLineId && l.stops.some((s) => s.stationId === stationId)).length;
   }
 
   getStationLineLimit(station) {
@@ -537,7 +546,7 @@ export class Game {
     for (const stop of stops) {
       const station = this.getStation(stop.stationId);
       if (!station) continue;
-      const used = this.getStationLineCount(station.id);
+      const used = this.getStationLineCount(station.id, options.excludeLineId || null);
       const limit = this.getStationLineLimit(station);
       if (!options.ignoreCapacity && used >= limit) {
         return { ok: false, reason: `${station.name} 的站台接入已满（${limit} 条），请扩建车站或改线` };
@@ -551,6 +560,7 @@ export class Game {
       ok: true,
       plan,
       stops: fullStops,
+      stationIds: options.stationIds || fullStops.map((s) => s.stationId),
       fromStation,
       toStation,
       closed,
@@ -613,7 +623,7 @@ export class Game {
         usedEdges.add(edge.id);
       }
     }
-    const route = this._serviceRouteFromEdges(pathEdges, { ...options, ignoreCapacity: Boolean(options.ignoreCapacity) });
+    const route = this._serviceRouteFromEdges(pathEdges, { ...options, stationIds: ids, ignoreCapacity: Boolean(options.ignoreCapacity) });
     if (!route.ok) return route;
     if (closed && !route.closed) return { ok: false, reason: '铁路网无法回到起点，请补全环线铁路' };
     return route;
@@ -666,6 +676,7 @@ export class Game {
       speedFactor: route.plan.speedFactor,
       closed: route.closed,
       stops: route.stops,
+      stationIds: route.stationIds || route.stops.map((s) => s.stationId),
       railwayIds: route.railwayIds,
       fromStationId: route.fromStation.id,
       toStationId: route.toStation.id,
@@ -693,6 +704,137 @@ export class Game {
     const route = this.previewOrderedServiceRoute(stationIds, { closed });
     if (!route.ok) return route;
     return this._commitServiceLine(route, rawName);
+  }
+
+  updateOrderedServiceLine(lineId, stationIds, rawName = '', closed = false) {
+    const line = this.getLine(lineId);
+    if (!line) return { ok: false, reason: '线路不存在' };
+    const route = this.previewOrderedServiceRoute(stationIds, { closed, excludeLineId: lineId });
+    if (!route.ok) return route;
+    const name = this._cleanName(rawName) || line.name;
+    if (!name) return { ok: false, reason: '名称不能为空' };
+    if (name.length > 24) return { ok: false, reason: '名称最多 24 个字符' };
+    if (this.lines.some((l) => l.id !== lineId && l.name === name)) return { ok: false, reason: '线路名称已存在' };
+    line.name = name;
+    line.plan = route.plan;
+    line.anchors = route.plan.anchors;
+    line.length = route.length;
+    line.cost = route.cost;
+    line.bridgeLength = route.plan.bridgeLength;
+    line.mountainLength = route.plan.mountainLength;
+    line.speedFactor = route.plan.speedFactor;
+    line.closed = route.closed;
+    line.stops = route.stops;
+    line.stationIds = route.stationIds || stationIds.slice();
+    line.railwayIds = route.railwayIds;
+    line.fromStationId = route.fromStation.id;
+    line.toStationId = route.toStation.id;
+    for (const train of line.trains) {
+      train.dist = 0;
+      train.dir = 1;
+      train.dwell = 0;
+      train.atEndpoint = false;
+      train.onboard = [];
+      train.load = 0;
+    }
+    this._invalidateServiceNetwork();
+    this.call('lineUpdated', line);
+    this._updateObjectives();
+    this.call('toast', `${line.name} 已完成线路调整`, 'success');
+    this.call('uiRefresh');
+    return { ok: true, line };
+  }
+
+  updateRailway(railwayId, plan) {
+    const railway = this.getRailway(railwayId);
+    if (!railway) return { ok: false, reason: '铁路不存在' };
+    const validation = this.validateRailwayPlan(plan);
+    if (!validation.ok) return validation;
+    const { fromId, toId } = this._stationPair(plan);
+    const fromStation = this.getStation(fromId);
+    const toStation = this.getStation(toId);
+    if (!fromStation || !toStation) return { ok: false, reason: '铁路首末站无效' };
+    const affected = this.lines.filter((l) => (l.railwayIds || []).includes(railwayId));
+    const old = {
+      plan: railway.plan,
+      anchors: railway.anchors,
+      fromStationId: railway.fromStationId,
+      toStationId: railway.toStationId,
+      length: railway.length,
+      cost: railway.cost,
+      bridgeLength: railway.bridgeLength,
+      mountainLength: railway.mountainLength,
+      speedFactor: railway.speedFactor,
+      stops: railway.stops,
+      closed: railway.closed,
+    };
+    const oldTrackKm = this.stats.trackKm;
+    railway.plan = plan;
+    railway.anchors = plan.anchors;
+    railway.fromStationId = fromId;
+    railway.toStationId = toId;
+    railway.length = plan.length;
+    railway.cost = plan.cost;
+    railway.bridgeLength = plan.bridgeLength || 0;
+    railway.mountainLength = plan.mountainLength || 0;
+    railway.speedFactor = plan.speedFactor || 0.9;
+    railway.stops = (plan.servedStations || []).map((s) => ({ stationId: s.stationId, dist: s.dist }));
+    railway.closed = Boolean(plan.closed);
+    this.stats.trackKm = Math.max(0, this.stats.trackKm - old.length + plan.length);
+    this._invalidateRailGraph();
+    const routes = new Map();
+    for (const line of affected) {
+      const ids = (line.stationIds?.length ? line.stationIds : line.stops.map((s) => s.stationId)).slice();
+      const route = this.previewOrderedServiceRoute(ids, { closed: line.closed, excludeLineId: line.id, ignoreCapacity: true });
+      if (!route.ok) {
+        railway.plan = old.plan;
+        railway.anchors = old.anchors;
+        railway.fromStationId = old.fromStationId;
+        railway.toStationId = old.toStationId;
+        railway.length = old.length;
+        railway.cost = old.cost;
+        railway.bridgeLength = old.bridgeLength;
+        railway.mountainLength = old.mountainLength;
+        railway.speedFactor = old.speedFactor;
+        railway.stops = old.stops;
+        railway.closed = old.closed;
+        this.stats.trackKm = oldTrackKm;
+        this._invalidateRailGraph();
+        return { ok: false, reason: `${line.name} 无法沿新铁路重组：${route.reason}` };
+      }
+      routes.set(line.id, route);
+    }
+    for (const line of affected) {
+      const route = routes.get(line.id);
+      line.plan = route.plan;
+      line.anchors = route.plan.anchors;
+      line.length = route.length;
+      line.cost = route.cost;
+      line.bridgeLength = route.plan.bridgeLength;
+      line.mountainLength = route.plan.mountainLength;
+      line.speedFactor = route.plan.speedFactor;
+      line.closed = route.closed;
+      line.stops = route.stops;
+      line.stationIds = route.stationIds || line.stationIds;
+      line.railwayIds = route.railwayIds;
+      line.fromStationId = route.fromStation.id;
+      line.toStationId = route.toStation.id;
+      for (const train of line.trains) {
+        train.dist = 0;
+        train.dir = 1;
+        train.dwell = 0;
+        train.atEndpoint = false;
+        train.onboard = [];
+        train.load = 0;
+      }
+      this.call('lineUpdated', line);
+    }
+    this._invalidateServiceNetwork();
+    this.call('railwayUpdated', railway);
+    this._updateObjectives();
+    this.call('toast', `${railway.name} 已完成改线`, 'success');
+    this.call('uiRefresh');
+    return { ok: true, railway, affected };
   }
 
   renameLine(id, rawName) {
@@ -927,6 +1069,73 @@ export class Game {
     this.call('toast', `${line.name} 已拆除`, 'info');
     this.call('uiRefresh');
     return { ok: true };
+  }
+
+  getResearchData() {
+    const utilOf = (line) => {
+      const cap = line.trains.reduce((sum, t) => sum + (this.getTrainType(t.typeId)?.capacity || 0), 0);
+      const load = line.trains.reduce((sum, t) => sum + (Number(t.load) || 0), 0);
+      return cap > 0 ? load / cap : 0;
+    };
+    const lineRows = this.lines.map((line) => {
+      const passengers = Number(line.passengers) || 0;
+      const revenue = Number(line.revenue) || 0;
+      return {
+        id: line.id, name: line.name, length: line.length, stops: line.stops.length,
+        fleet: line.trains.length, utilization: utilOf(line), passengers, revenue,
+        yieldRate: passengers > 0 ? revenue / passengers : 0,
+      };
+    });
+    const railwayRows = this.railways.map((railway) => {
+      const services = this.getRailwayUsage(railway.id);
+      const trains = services.reduce((sum, line) => sum + line.trains.length, 0);
+      const passengers = services.reduce((sum, line) => sum + (Number(line.passengers) || 0), 0);
+      const revenue = services.reduce((sum, line) => sum + (Number(line.revenue) || 0), 0);
+      const utilization = services.length
+        ? services.reduce((sum, line) => sum + utilOf(line), 0) / services.length
+        : 0;
+      return {
+        id: railway.id, name: railway.name, length: railway.length,
+        stops: railway.plan?.servedStations?.length || 0, fleet: trains,
+        services: services.length, utilization, passengers, revenue,
+        yieldRate: passengers > 0 ? revenue / passengers : 0,
+      };
+    });
+    const customRows = this.customTrainTypes.map((type) => {
+      const trains = this.trains.filter((t) => t.typeId === type.id);
+      const cap = trains.length * (type.capacity || 0);
+      const load = trains.reduce((sum, t) => sum + (Number(t.load) || 0), 0);
+      const passengers = trains.reduce((sum, t) => sum + (Number(t.totalAlighted) || 0), 0);
+      const revenue = trains.reduce((sum, t) => sum + (Number(t.revenue) || 0), 0);
+      return {
+        id: type.id, name: type.name, speed: type.speed, capacity: type.capacity,
+        cars: type.cars, color: type.color, fleet: trains.length,
+        utilization: cap > 0 ? load / cap : 0, passengers, revenue,
+        yieldRate: passengers > 0 ? revenue / passengers : 0,
+      };
+    });
+    return { lines: lineRows, railways: railwayRows, custom: customRows };
+  }
+
+  deleteCustomTrainType(typeId) {
+    const type = this.customTrainTypes.find((t) => t.id === typeId);
+    if (!type) return { ok: false, reason: '自研车型不存在' };
+    const trains = this.trains.filter((t) => t.typeId === typeId);
+    let refund = 0;
+    for (const train of trains) {
+      refund += Math.round((type.price || 0) * 0.45);
+      const line = this.getLine(train.lineId);
+      if (line) line.trains = line.trains.filter((t) => t.id !== train.id);
+      this.trains = this.trains.filter((t) => t.id !== train.id);
+      this.call('trainRemoved', train);
+    }
+    this.customTrainTypes = this.customTrainTypes.filter((t) => t.id !== typeId);
+    this.money += refund;
+    this._invalidateServiceNetwork();
+    this.call('customTrainDeleted', type, trains.length, refund);
+    this.call('toast', `${type.name} 已删除${trains.length ? ` · 转售 ${trains.length} 列车` : ''}`, 'info');
+    this.call('uiRefresh');
+    return { ok: true, deleted: type, trainsRemoved: trains.length, refund };
   }
 
   _demandRateForStation(station) {
@@ -1433,6 +1642,7 @@ export class Game {
       money: this.money,
       infiniteFunds: this.infiniteFunds,
       instantRnd: this.instantRnd,
+      researchPanelUnlocked: this.researchPanelUnlocked,
       totalMinutes: this.totalMinutes,
       nextId: this.nextId,
       stats: { ...this.stats },
@@ -1497,6 +1707,7 @@ export class Game {
     this.money = data.money;
     this.infiniteFunds = Boolean(data.infiniteFunds);
     this.instantRnd = Boolean(data.instantRnd);
+    this.researchPanelUnlocked = Boolean(data.researchPanelUnlocked);
     this.totalMinutes = data.totalMinutes;
     this.nextId = data.nextId || 1;
     this.stats = { ...this.stats, ...data.stats };
@@ -1587,6 +1798,7 @@ export class Game {
         ...saved,
         plan,
         stops,
+        stationIds: saved.stationIds?.length ? saved.stationIds : stops.map((s) => s.stationId),
         railwayIds,
         closed: Boolean(plan.closed),
         speedFactor: plan.speedFactor || saved.speedFactor || 0.9,

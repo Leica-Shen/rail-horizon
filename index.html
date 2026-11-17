@@ -63,9 +63,11 @@
           <button data-speed="2" title="2 倍速">2×</button>
           <button data-speed="4" title="4 倍速">4×</button>
         </div>
+        <button class="icon-button lang-button" data-action="language" title="切换语言" aria-label="切换语言">EN</button>
+        <button class="icon-button" id="research-button" data-action="research" title="科研面板" aria-label="科研面板" hidden><svg class="ic"><use href="#i-lab"></use></svg></button>
         <button class="icon-button" data-action="help" title="玩法说明" aria-label="玩法说明"><svg class="ic"><use href="#i-help"></use></svg></button>
         <button class="icon-button" data-action="gift" title="兑换礼品码" aria-label="兑换礼品码"><svg class="ic"><use href="#i-gift"></use></svg></button>
-        <button class="icon-button" data-action="new-save" title="新开存档" aria-label="新开存档"><svg class="ic"><use href="#i-file-plus"></use></svg></button>
+        <button class="icon-button" data-action="new-save" title="存档管理" aria-label="存档管理"><svg class="ic"><use href="#i-file-plus"></use></svg></button>
         <button class="icon-button" data-action="save" title="保存进度" aria-label="保存进度"><svg class="ic"><use href="#i-save"></use></svg></button>
       </div>
     </header>
@@ -125,6 +127,7 @@
       <div class="build-leading"><span class="build-kicker" id="build-kicker">STATION</span><strong id="build-title">新建车站</strong></div>
       <div class="build-metrics" id="build-metrics"></div>
       <div class="build-actions">
+        <button class="build-reset" id="build-reset" hidden>重选</button>
         <button class="build-submit" id="build-submit" hidden>完成铺轨</button>
         <button class="build-cancel" id="build-cancel">取消 <kbd>Esc</kbd></button>
       </div>
@@ -150,6 +153,8 @@
     <symbol id="i-map" viewBox="0 0 24 24"><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2V6ZM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
     <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.7 9a2.4 2.4 0 1 1 3.2 2.3c-.8.3-.9 1-.9 1.8M12 17.2v.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
     <symbol id="i-gift" viewBox="0 0 24 24"><path d="M4 11h16v9H4v-9ZM3 8h18v3H3V8ZM12 8v12M12 8c-1.6 0-4.8-.6-4.8-2.8C7.2 3.4 9 3 9.8 3c1.5 0 2.2 2.3 2.2 5Zm0 0c1.6 0 4.8-.6 4.8-2.8C16.8 3.4 15 3 14.2 3 12.7 3 12 5.3 12 8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-lab" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3M8 14h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-file-plus" viewBox="0 0 24 24"><path d="M6 3h7l5 5v6M6 3v18h7M13 3v5h5M17 15v6M14 18h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5V3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 3v6h8V3M8 21v-7h8v7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>

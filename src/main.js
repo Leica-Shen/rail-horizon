@@ -9,8 +9,12 @@ import { createPreviewMesh, createRailwayMesh, createTrackMesh, planTrack, relea
 import { LINE_COLORS } from './catalog.js';
 import { terrainHeight } from './terrain.js';
 import { clamp } from './noise.js';
+import { getLanguage, initI18n, setLanguage } from './i18n.js';
 
-const SAVE_KEY = 'railscape.save.v2';
+const SAVE_PREFIX = 'railscape.save.v2.slot';
+const LEGACY_SAVE_KEY = 'railscape.save.v2';
+const SAVE_SLOT_KEY = 'railscape.slot.v1';
+const SAVE_SLOTS = 3;
 const app = document.getElementById('app');
 const canvas = document.getElementById('scene');
 const labelsContainer = document.getElementById('world-labels');
@@ -137,6 +141,7 @@ let boundariesVisible = true;
 let initialSaveLoaded = false;
 
 const trackState = {
+  editRailwayId: null,
   anchors: [],
   hoverPoint: null,
   hoverStation: null,
@@ -152,6 +157,7 @@ const trackState = {
 };
 
 const serviceState = {
+  editLineId: null,
   stationIds: [],
   closed: false,
   route: null,
@@ -513,16 +519,60 @@ function showFloatingRevenue(station, amount) {
 }
 
 // ---------------------------------------------------------------------------
-// Save / load
+// Save / load (three local slots)
 // ---------------------------------------------------------------------------
-function readSave() {
+function saveSlotKey(slot) {
+  return `${SAVE_PREFIX}${slot}`;
+}
+
+function readSaveSlot(slot) {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
+    const raw = localStorage.getItem(saveSlotKey(slot));
     if (!raw) return null;
-    return JSON.parse(raw);
+    const data = JSON.parse(raw);
+    return data && typeof data === 'object' ? data : null;
   } catch {
     return null;
   }
+}
+
+function migrateLegacySave() {
+  try {
+    if (!localStorage.getItem(saveSlotKey(1)) && localStorage.getItem(LEGACY_SAVE_KEY)) {
+      localStorage.setItem(saveSlotKey(1), localStorage.getItem(LEGACY_SAVE_KEY));
+      localStorage.removeItem(LEGACY_SAVE_KEY);
+    }
+    if (!localStorage.getItem(SAVE_SLOT_KEY)) localStorage.setItem(SAVE_SLOT_KEY, '1');
+  } catch { /* ignore */ }
+}
+
+migrateLegacySave();
+let currentSlot = clamp(Math.round(Number(localStorage.getItem(SAVE_SLOT_KEY)) || 1), 1, SAVE_SLOTS);
+
+function readSave() {
+  return readSaveSlot(currentSlot);
+}
+
+function readSaveSlots() {
+  return Array.from({ length: SAVE_SLOTS }, (_, index) => {
+    const slot = index + 1;
+    const data = readSaveSlot(slot);
+    return {
+      slot,
+      current: slot === currentSlot,
+      exists: Boolean(data),
+      summary: data ? {
+        day: Math.floor((data.totalMinutes || 0) / 1440) + 1,
+        money: Number(data.money) || 0,
+        infiniteFunds: Boolean(data.infiniteFunds),
+        stations: data.stations?.length || 0,
+        lines: data.lines?.length || 0,
+        railways: data.railways?.length || 0,
+        trains: data.trains?.length || 0,
+        savedAt: Number(data.savedAt) || 0,
+      } : null,
+    };
+  });
 }
 
 let saveTimer = null;
@@ -533,8 +583,11 @@ function scheduleSave(delay = 800) {
 
 function saveGame(showToast = true) {
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(game.serialize()));
-    if (showToast) ui.toast('进度已保存到本地', 'success');
+    const data = game.serialize();
+    data.savedAt = Date.now();
+    localStorage.setItem(saveSlotKey(currentSlot), JSON.stringify(data));
+    localStorage.setItem(SAVE_SLOT_KEY, String(currentSlot));
+    if (showToast) ui.toast(`进度已保存到存档 ${currentSlot}`, 'success');
   } catch {
     if (showToast) ui.toast('浏览器未允许本地存档', 'warning');
   }
@@ -645,6 +698,68 @@ const handlers = {
     scheduleSave();
     return res;
   },
+  editLine(id) {
+    const line = game.getLine(id);
+    if (!line) {
+      ui.toast('线路不存在', 'warning');
+      return false;
+    }
+    setTool('service');
+    serviceState.editLineId = id;
+    serviceState.stationIds = (line.stationIds?.length ? line.stationIds : line.stops.map((s) => s.stationId)).slice();
+    serviceState.closed = Boolean(line.closed);
+    serviceState.route = null;
+    serviceState.issue = null;
+    refreshServiceDraft();
+    return true;
+  },
+  updateOrderedServiceLine(lineId, stationIds, name, closed) {
+    const res = game.updateOrderedServiceLine(lineId, stationIds, name, closed);
+    if (!res.ok) {
+      ui.toast(res.reason, 'warning');
+      return res;
+    }
+    ui.selectLine(lineId);
+    syncSelectionVisuals();
+    scheduleSave();
+    return res;
+  },
+  editRailway(id) {
+    const railway = game.getRailway(id);
+    if (!railway) {
+      ui.toast('铁路不存在', 'warning');
+      return false;
+    }
+    setTool('track');
+    trackState.editRailwayId = id;
+    trackState.anchors = (railway.anchors || []).map((a) => ({ ...a }));
+    trackState.closed = Boolean(railway.closed);
+    trackState.committedKey = '';
+    trackState.committedPlan = null;
+    trackState.committedValidation = { ok: false, reason: '' };
+    refreshCommittedTrackPlan();
+    buildTrackPlanForHover(performance.now(), true);
+    ui.toast(`正在编辑 ${railway.name} · 调整控制点后完成铁路段`, 'info');
+    return true;
+  },
+  resetBuild() {
+    if (currentTool === 'track') {
+      trackState.anchors = [];
+      trackState.closed = false;
+      trackState.plan = null;
+      trackState.committedPlan = null;
+      trackState.committedKey = '';
+      trackState.committedValidation = { ok: false, reason: '' };
+      trackState.canFinish = false;
+      removeTrackPreview();
+      ui.updateTrackDraft({ anchors: 0, editing: Boolean(trackState.editRailwayId) });
+    } else if (currentTool === 'service') {
+      serviceState.stationIds = [];
+      serviceState.closed = false;
+      serviceState.route = null;
+      refreshServiceDraft();
+    }
+  },
   finishServiceLine() {
     finishServiceLine();
   },
@@ -729,23 +844,41 @@ const handlers = {
     ui.showNetwork();
     ui.toast('先从左侧“铺轨”开始，连接云川站与青岚站', 'info');
   },
-  loadSave() {
-    const saved = readSave();
+  getSaveSlots() {
+    return readSaveSlots();
+  },
+  openSaveMenu(mode = 'load') {
+    ui.showSaveSlots(readSaveSlots(), currentSlot, mode);
+  },
+  loadSave(slot = currentSlot) {
+    const target = clamp(Math.round(Number(slot) || currentSlot), 1, SAVE_SLOTS);
+    if (target !== currentSlot) saveGame(false);
+    const saved = readSaveSlot(target);
     if (!saved) {
-      ui.toast('没有找到可用的本地存档', 'warning');
-      return;
+      ui.toast('该存档为空', 'warning');
+      return false;
     }
     if (!game.load(saved)) {
       ui.toast('存档版本不兼容，已开始新游戏', 'warning');
-      return;
+      return false;
     }
+    currentSlot = target;
+    try { localStorage.setItem(SAVE_SLOT_KEY, String(currentSlot)); } catch { /* ignore */ }
     rebuildVisuals();
     world.update(orthoTarget, viewRadius(), true);
+    ui.showNetwork();
     ui.refresh(true);
-    ui.toast('已读取上次进度', 'success');
+    ui.toast(`已读取存档 ${currentSlot}`, 'success');
+    return true;
   },
-  resetGame() {
-    try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ }
+  newSave(slot = currentSlot) {
+    const target = clamp(Math.round(Number(slot) || currentSlot), 1, SAVE_SLOTS);
+    if (target !== currentSlot) saveGame(false);
+    currentSlot = target;
+    try {
+      localStorage.removeItem(saveSlotKey(target));
+      localStorage.setItem(SAVE_SLOT_KEY, String(currentSlot));
+    } catch { /* ignore */ }
     clearActiveBuild();
     setTool('select');
     game.newGame();
@@ -760,10 +893,40 @@ const handlers = {
     world.update(orthoTarget, viewRadius(), true);
     ui.showNetwork();
     ui.refresh(true);
-    ui.toast('新的路网已经就绪', 'success');
+    saveGame(false);
+    ui.toast(`存档 ${currentSlot} 已新建`, 'success');
+    return true;
+  },
+  deleteSave(slot) {
+    const target = clamp(Math.round(Number(slot) || currentSlot), 1, SAVE_SLOTS);
+    try { localStorage.removeItem(saveSlotKey(target)); } catch { /* ignore */ }
+    return readSaveSlots();
+  },
+  resetGame() {
+    return handlers.newSave(currentSlot);
   },
   openNetwork() {
     setTool('lines');
+  },
+  openResearch() {
+    if (!game.researchPanelUnlocked) {
+      ui.toast('需要礼品码 1232026 解锁科研面板', 'warning');
+      return false;
+    }
+    ui.showResearchPanel();
+    return true;
+  },
+  deleteCustomTrain(typeId) {
+    const res = game.deleteCustomTrainType(typeId);
+    if (!res.ok) ui.toast(res.reason, 'warning');
+    else scheduleSave();
+    return res;
+  },
+  toggleLanguage() {
+    const next = getLanguage() === 'zh' ? 'en' : 'zh';
+    setLanguage(next);
+    ui.setLanguageLabel(next);
+    ui.refresh(true);
   },
 };
 
@@ -810,6 +973,9 @@ labelManager = new LabelManager(
   () => ui.selection,
 );
 
+initI18n();
+ui.setLanguageLabel(getLanguage());
+
 game.setHooks({
   stationCreated(st) {
     world.setStations(game.stations);
@@ -843,6 +1009,23 @@ game.setHooks({
     scheduleSave();
   },
   railwayRenamed() {
+    ui.refresh(true);
+    scheduleSave();
+  },
+  customTrainDeleted() {
+    ui.refresh(true);
+    scheduleSave();
+  },
+  lineUpdated(line) {
+    removeLineVisual(line.id);
+    createLineVisual(line);
+    labelManager.syncLines();
+    ui.refresh(true);
+    scheduleSave();
+  },
+  railwayUpdated(railway) {
+    removeRailwayVisual(railway.id);
+    createRailwayVisual(railway);
     ui.refresh(true);
     scheduleSave();
   },
@@ -910,6 +1093,7 @@ game.setHooks({
 // Initial state
 // ---------------------------------------------------------------------------
 const existingSave = readSave();
+const anySave = readSaveSlots().some((slot) => slot.exists);
 if (existingSave && game.load(existingSave)) {
   initialSaveLoaded = true;
 } else {
@@ -976,6 +1160,7 @@ function setGhostColor(valid) {
 
 function clearActiveBuild() {
   if (stationGhost) stationGhost.visible = false;
+  trackState.editRailwayId = null;
   clearServiceMode();
   if (trackState.previewGroup) {
     fxRoot.remove(trackState.previewGroup);
@@ -1003,6 +1188,7 @@ function startStationMode() {
 }
 
 function startTrackMode() {
+  trackState.editRailwayId = null;
   trackState.anchors = [];
   trackState.plan = null;
   trackState.committedPlan = null;
@@ -1050,11 +1236,13 @@ function refreshServiceDraft() {
     closed: serviceState.closed,
     route,
     issue: serviceState.issue,
+    editLineId: serviceState.editLineId,
   });
 }
 
 function startServiceMode() {
   if (window.innerWidth <= 960) ui.closeInspector();
+  serviceState.editLineId = null;
   serviceState.stationIds = [];
   serviceState.closed = false;
   serviceState.route = null;
@@ -1067,6 +1255,7 @@ function startServiceMode() {
 
 function clearServiceMode() {
   removeServicePreview();
+  serviceState.editLineId = null;
   serviceState.stationIds = [];
   serviceState.closed = false;
   serviceState.route = null;
@@ -1130,7 +1319,7 @@ function finishServiceLine() {
     ui.toast('至少按顺序选择两座车站', 'warning');
     return;
   }
-  const route = game.previewOrderedServiceRoute(serviceState.stationIds, { closed: serviceState.closed });
+  const route = game.previewOrderedServiceRoute(serviceState.stationIds, { closed: serviceState.closed, excludeLineId: serviceState.editLineId || null });
   if (!route.ok) {
     ui.toast(route.reason || '线路暂不满足开行条件', 'warning');
     refreshServiceDraft();
@@ -1138,8 +1327,9 @@ function finishServiceLine() {
   }
   const ids = serviceState.stationIds.slice();
   const closed = serviceState.closed;
+  const editLineId = serviceState.editLineId;
   setTool('select');
-  ui.showServiceConfirm(route, ids, closed);
+  ui.showServiceConfirm(route, ids, closed, editLineId);
 }
 
 function setTool(tool) {
@@ -1152,6 +1342,7 @@ function setTool(tool) {
       disposeObject(trackState.previewGroup);
       trackState.previewGroup = null;
     }
+    trackState.editRailwayId = null;
     trackState.anchors = [];
     trackState.plan = null;
     trackState.committedPlan = null;
@@ -1381,6 +1572,7 @@ function buildTrackPlanForHover(now, force = false) {
       canFinish: trackState.canFinish,
       closed: trackState.closed,
       issue: trackState.issue,
+      editing: Boolean(trackState.editRailwayId),
     });
   } else {
     trackState.plan = null;
@@ -1390,6 +1582,7 @@ function buildTrackPlanForHover(now, force = false) {
       canFinish: false,
       closed: trackState.closed,
       issue: trackState.issue,
+      editing: Boolean(trackState.editRailwayId),
     });
   }
 }
@@ -1476,13 +1669,17 @@ function finishTrack() {
     ui.toast(trackState.committedValidation.reason || '线路暂不满足通车条件', 'warning');
     return;
   }
-  const result = game.buildRailway(trackState.committedPlan);
+  const editingRailwayId = trackState.editRailwayId;
+  const result = editingRailwayId
+    ? game.updateRailway(editingRailwayId, trackState.committedPlan)
+    : game.buildRailway(trackState.committedPlan);
   if (!result.ok) {
     ui.toast(result.reason, 'warning');
     return;
   }
-  const railwayId = result.railway.id;
+  const railwayId = editingRailwayId || result.railway.id;
   removeTrackPreview();
+  trackState.editRailwayId = null;
   trackState.anchors = [];
   trackState.plan = null;
   trackState.committedPlan = null;
@@ -1491,6 +1688,7 @@ function finishTrack() {
   setTool('select');
   ui.selectRailway(railwayId);
   syncSelectionVisuals();
+  scheduleSave();
 }
 
 // ---------------------------------------------------------------------------
@@ -2026,7 +2224,7 @@ setTimeout(() => {
   ui.hideLoading();
   if (!initialSaveLoaded) {
     game.paused = true;
-    ui.showWelcome(false);
+    ui.showWelcome(anySave);
   } else {
     ui.toast('已恢复上次运营进度', 'info');
   }
@@ -2049,6 +2247,9 @@ window.__RAILSCAPE__ = {
   selectLine,
   planTrack,
   saveGame,
+  setLanguage,
+  getLanguage,
+  readSaveSlots,
   resetGame: handlers.resetGame,
   finishTrack,
   addTrain: handlers.buyTrain,
@@ -2056,6 +2257,8 @@ window.__RAILSCAPE__ = {
   focusMap: handlers.focusMap,
   zoomMap: handlers.zoomMap,
   resetMap: handlers.resetMap,
+  editLine: handlers.editLine,
+  editRailway: handlers.editRailway,
   worldToScreen,
   terrainHeight,
   get viewMode() { return viewMode; },

@@ -65,6 +65,7 @@ export class UI {
     this._lastNetworkLive = 0;
     this._welcomeShown = false;
     this.pendingService = null;
+    this._collapsedSections = new Set();
     this.init();
   }
 
@@ -76,6 +77,7 @@ export class UI {
     this.buildKicker = $('#build-kicker');
     this.buildMetrics = $('#build-metrics');
     this.buildSubmit = $('#build-submit');
+    this.buildReset = $('#build-reset');
     this.toastStack = $('#toast-stack');
     this.modalRoot = $('#modal-root');
     this.eventBanner = $('#event-banner');
@@ -106,13 +108,16 @@ export class UI {
         const action = el.dataset.action;
         if (action === 'help') this.showHelp();
         else if (action === 'save') this.handlers.saveGame?.();
-        else if (action === 'new-save') this.confirmNewSave();
+        else if (action === 'new-save') this.handlers.openSaveMenu?.('new');
+        else if (action === 'language') this.handlers.toggleLanguage?.();
+        else if (action === 'research') this.handlers.openResearch?.();
         else if (action === 'gift') this.showGiftModal();
         else if (action === 'home-view') this.handlers.homeView?.();
         else if (action === 'layers') this.handlers.toggleLayers?.();
       });
     }
     $('#build-cancel').addEventListener('click', () => this.handlers.cancelBuild?.());
+    this.buildReset?.addEventListener('click', () => this.handlers.resetBuild?.());
     this.buildSubmit?.addEventListener('click', () => {
       if (this.tool === 'service') this.handlers.finishServiceLine?.();
       else this.handlers.finishTrack?.();
@@ -164,14 +169,33 @@ export class UI {
       case 'rename-line':
         this.showRenameModal('line', id, this.game.getLine(id)?.name || '');
         break;
+      case 'edit-line':
+        this.handlers.editLine?.(id);
+        break;
+      case 'toggle-section': {
+        const section = el.closest('.panel-section');
+        const key = el.dataset.sectionKey;
+        if (!section || !key) break;
+        const collapsed = section.classList.toggle('collapsed');
+        el.classList.toggle('collapsed', collapsed);
+        if (collapsed) this._collapsedSections.add(key);
+        else this._collapsedSections.delete(key);
+        break;
+      }
       case 'rename-railway':
         this.showRenameModal('railway', id, this.game.getRailway(id)?.name || '');
+        break;
+      case 'edit-railway':
+        this.handlers.editRailway?.(id);
         break;
       case 'remove-railway':
         this.confirm('拆除铁路', '只有未被运营线路使用的铁路可以拆除。确定拆除该段铁路吗？', () => this.handlers.removeRailway?.(id));
         break;
       case 'open-rnd':
         this.showRndModal();
+        break;
+      case 'open-research':
+        this.handlers.openResearch?.();
         break;
       case 'focus-line':
         this.handlers.selectLine?.(id, true);
@@ -242,7 +266,39 @@ export class UI {
     } else if (action === 'gift') {
       this.showGiftModal();
     } else if (action === 'reset' || action === 'new-save') {
-      this.confirmNewSave();
+      this.handlers.openSaveMenu?.('new');
+    } else if (action === 'saves') {
+      this.handlers.openSaveMenu?.('load');
+    } else if (action === 'load-save-slot') {
+      const slot = Number(actionEl.dataset.slot);
+      if (this.handlers.loadSave?.(slot)) this.closeModal();
+    } else if (action === 'new-save-slot') {
+      const slot = Number(actionEl.dataset.slot);
+      if (actionEl.dataset.exists === '1') {
+        this.confirm('覆盖存档', `存档 ${slot} 将被清空并重新开始。该操作无法撤销。`, () => {
+          this.handlers.newSave?.(slot);
+          this.closeModal();
+        });
+      } else {
+        this.handlers.newSave?.(slot);
+        this.closeModal();
+      }
+    } else if (action === 'delete-save-slot') {
+      const slot = Number(actionEl.dataset.slot);
+      this.confirm('删除存档', `确定删除存档 ${slot} 吗？删除后当前游戏仍会保留在内存中，下一次自动保存会重新创建当前槽位。`, () => {
+        this.handlers.deleteSave?.(slot);
+        this.handlers.openSaveMenu?.('load');
+      });
+    } else if (action === 'refresh-save-slots') {
+      this.handlers.openSaveMenu?.('load');
+    } else if (action === 'refresh-research') {
+      this.showResearchPanel();
+    } else if (action === 'delete-custom-train') {
+      const id = actionEl.dataset.id;
+      this.confirm('删除自研车型', '删除后该车型会从采购列表移除；如仍有在役列车，会一并转售并按 45% 回收。', () => {
+        const result = this.handlers.deleteCustomTrain?.(id);
+        if (result?.ok) this.showResearchPanel();
+      });
     } else if (action === 'open-rnd') {
       this.showRndModal();
     } else if (action === 'create-ordered-service-line') {
@@ -258,6 +314,19 @@ export class UI {
         this.pendingService = null;
         this.closeModal();
       } else if (error) error.textContent = result?.reason || '线路创建失败';
+    } else if (action === 'update-ordered-service-line') {
+      const pending = this.pendingService;
+      const input = this.modalRoot.querySelector('#service-name');
+      const error = this.modalRoot.querySelector('#service-error');
+      if (!pending?.editLineId) {
+        if (error) error.textContent = '编辑状态已失效，请重新进入编辑';
+        return;
+      }
+      const result = this.handlers.updateOrderedServiceLine?.(pending.editLineId, pending.stationIds, input?.value || '', pending.closed);
+      if (result?.ok) {
+        this.pendingService = null;
+        this.closeModal();
+      } else if (error) error.textContent = result?.reason || '线路调整失败';
     } else if (action === 'rename-confirm') {
       const input = this.modalRoot.querySelector('#rename-input');
       const kind = actionEl.dataset.kind;
@@ -343,6 +412,14 @@ export class UI {
       : '拖拽平移 · 滚轮缩放 · 双击放大 · 点击车站查看';
   }
 
+  setLanguageLabel(lang) {
+    const btn = this.toolButtons?.length ? document.querySelector('[data-action="language"]') : null;
+    if (!btn) return;
+    btn.textContent = lang === 'en' ? '中文' : 'EN';
+    btn.title = lang === 'en' ? 'Switch to Chinese' : 'Switch to English';
+    btn.setAttribute('aria-label', btn.title);
+  }
+
   selectStationType(typeId) {
     this.stationType = typeId;
     for (const card of $$('[data-station-type]', this.inspector)) {
@@ -426,6 +503,7 @@ export class UI {
   hideBuildBar() {
     this.buildBar.hidden = true;
     if (this.buildSubmit) this.buildSubmit.hidden = true;
+    if (this.buildReset) this.buildReset.hidden = true;
   }
 
   setBuildSubmit(label, enabled, visible = true) {
@@ -438,6 +516,12 @@ export class UI {
       panelFinish.textContent = label;
       panelFinish.disabled = !enabled;
     }
+  }
+
+  setBuildReset(visible, label = '重选') {
+    if (!this.buildReset) return;
+    this.buildReset.hidden = !visible;
+    this.buildReset.textContent = label;
   }
 
   updateBuildBarForStationType() {
@@ -475,8 +559,11 @@ export class UI {
       steps[2].classList.toggle('active', closed || canFinish);
       steps[2].classList.toggle('done', canFinish);
     }
-    let stageTitle = '选择起点车站';
-    if (anchors >= 1) {
+    const editing = Boolean(info?.editing);
+    let stageTitle = editing ? '编辑铁路 · 调整控制点' : '选择起点车站';
+    if (editing && anchors >= 1) {
+      stageTitle = canFinish ? '可保存改线' : '编辑铁路 · 调整控制点';
+    } else if (anchors >= 1) {
       if (closed) stageTitle = canFinish ? '闭环铁路已形成 · 可完成' : '闭环铁路规划中';
       else stageTitle = canFinish ? '可完成铁路段' : '加入控制点或铁路终点';
     }
@@ -485,8 +572,9 @@ export class UI {
       { label: '经过车站', value: `${info?.served || 0}<em>座</em>` },
       { label: '预估造价', value: info?.cost ? `${Math.round(info.cost).toLocaleString('zh-CN')}<em>万</em>` : '—', accent: true },
     ]);
-    const actionLabel = closed ? '完成闭环铁路' : '完成铁路段';
+    const actionLabel = editing ? '保存改线' : (closed ? '完成闭环铁路' : '完成铁路段');
     this.setBuildSubmit(actionLabel, canFinish, anchors > 0);
+    this.setBuildReset(anchors > 0, '重选');
 
     const routeSummary = this.inspector.querySelector('.js-track-summary');
     if (!routeSummary) return;
@@ -498,7 +586,7 @@ export class UI {
       routeSummary.innerHTML = `<div class="info-strip"><svg class="ic"><use href="#i-target"></use></svg>起点已选定。移动指针或悬停另一座车站，查看铁路走向与造价预估。</div>`;
       return;
     }
-    const canPay = this.game.infiniteFunds || (info.cost || 0) <= this.game.money;
+    const canPay = editing || this.game.infiniteFunds || (info.cost || 0) <= this.game.money;
     const issue = info.issue
       ? `<div class="info-strip warn"><svg class="ic"><use href="#i-info"></use></svg>${esc(info.issue)}</div>`
       : (!canPay ? '<div class="info-strip warn"><svg class="ic"><use href="#i-info"></use></svg>资金不足，这条线路暂时无法开工。</div>' : '');
@@ -512,7 +600,7 @@ export class UI {
       <div class="cost-highlight"><span>工程预估造价</span><strong>${Math.round(info.cost || 0).toLocaleString('zh-CN')}<small>万</small></strong></div>
       ${issue}
       ${closed ? '<div class="info-strip"><svg class="ic"><use href="#i-route"></use></svg>闭环铁路已形成，之后可组合成环线运营线路。</div>' : ''}
-      <div class="info-strip"><svg class="ic"><use href="#i-info"></use></svg>${canFinish ? '铁路段已可建设。点击“完成铁路段”投入施工。' : '继续点击地形增加控制点；再次点击起点站可生成闭环铁路。铁路建成后，到“线路”里组合运营线路。'}</div>
+      <div class="info-strip"><svg class="ic"><use href="#i-info"></use></svg>${canFinish ? (editing ? '改线已可保存。点击“保存改线”应用新的铁路走向。' : '铁路段已可建设。点击“完成铁路段”投入施工。') : (editing ? '继续调整控制点或首末站；使用“重选”可从头规划。' : '继续点击地形增加控制点；再次点击起点站可生成闭环铁路。铁路建成后，到“线路”里组合运营线路。')}</div>
     `;
   }
 
@@ -521,8 +609,10 @@ export class UI {
     const ids = info.stationIds || [];
     const route = info.route;
     const closed = Boolean(info.closed);
-    let stageTitle = '按顺序点击车站';
-    if (ids.length === 1) stageTitle = '选择下一座车站';
+    const editLine = info.editLineId ? this.game.getLine(info.editLineId) : null;
+    let stageTitle = editLine ? `编辑线路 · ${editLine.name}` : '按顺序点击车站';
+    if (ids.length === 0) stageTitle = editLine ? `编辑线路 · ${editLine.name} · 重新选站` : '按顺序点击车站';
+    else if (ids.length === 1) stageTitle = '选择下一座车站';
     else if (ids.length >= 2 && closed && route?.ok) stageTitle = '闭环线路已形成';
     else if (ids.length >= 2) stageTitle = '继续选站或完成线路';
     this.showBuildBar('SERVICE', stageTitle, [
@@ -530,7 +620,8 @@ export class UI {
       { label: '线路里程', value: route?.ok ? `${route.length.toFixed(0)}<em>km</em>` : '0<em>km</em>' },
       { label: '开行准备费', value: route?.ok ? `${Math.round(route.cost).toLocaleString('zh-CN')}<em>万</em>` : '—', accent: true },
     ]);
-    this.setBuildSubmit(closed ? '完成环线' : '完成线路', Boolean(route?.ok && ids.length >= 2), ids.length > 0);
+    this.setBuildSubmit(editLine ? '保存线路' : (closed ? '完成环线' : '完成线路'), Boolean(route?.ok && ids.length >= 2), ids.length > 0);
+    this.setBuildReset(ids.length > 0, '重选');
   }
 
   refresh(force = false) {
@@ -555,7 +646,7 @@ export class UI {
     const cashflow = $('#stat-cashflow');
     if (cashflow) {
       const rev = Math.round(g.revenueToday);
-      cashflow.textContent = g.infiniteFunds ? '礼品码 · 资金不受限制' : `今日营收 +${int(rev)} 万`;
+      cashflow.innerHTML = g.infiniteFunds ? '<span>礼品码 · 资金不受限制</span>' : `<span>今日营收</span> +${int(rev)}<span> 万</span>`;
       cashflow.classList.toggle('negative', !g.infiniteFunds && rev < 0);
     }
     $('#stat-delivered').innerHTML = `${int(g.stats.delivered)}<small>人次</small>`;
@@ -564,10 +655,12 @@ export class UI {
     $('#stat-trains').textContent = g.trains.length;
     $('#stat-waiting').innerHTML = `${int(g.stations.reduce((s, st) => s + st.waiting, 0))}<small>人</small>`;
     $('#stat-today').textContent = int(g.deliveredToday);
+    const researchButton = $('#research-button');
+    if (researchButton) researchButton.hidden = !g.researchPanelUnlocked;
     const eventPenalty = g.activeEvent?.kind === 'weather' ? 2.8 : 0;
     $('#stat-punctuality').textContent = `${(98.8 - eventPenalty).toFixed(1)}%`;
     $('#clock-time').textContent = g.getClockString();
-    $('#clock-day').textContent = `第 ${g.getDay() + 1} 天 · ${g.getWeekdayName()}`;
+    $('#clock-day').innerHTML = `<span>第 ${g.getDay() + 1} 天</span> · <span>${g.getWeekdayName()}</span>`;
     $('#clock-period').textContent = g.getPeriodName();
     this.speed = g.paused ? 0 : this.handlers.getSpeed?.() ?? this.speed;
     this.setSpeed(this.speed);
@@ -687,6 +780,7 @@ export class UI {
     else if (this.selection.type === 'build-track') html = this.renderBuildTrackPanel();
     else html = this.renderNetworkPanel();
     this.inspector.innerHTML = html;
+    this.enhanceCollapsibleSections();
     this.inspectorOpen = true;
     this.inspector.classList.remove('closed');
     const scroll = this.inspector.querySelector('.panel-scroll');
@@ -694,6 +788,32 @@ export class UI {
     this._renderKey = nextKey;
     this._lastInspectRender = performance.now();
     this.updateLive();
+  }
+
+  enhanceCollapsibleSections() {
+    const base = `${this.selection.type}:${this.selection.id || ''}`;
+    const sections = $$('.panel-section', this.inspector);
+    sections.forEach((section, index) => {
+      const head = section.querySelector(':scope > .section-head');
+      if (!head) return;
+      const title = head.querySelector('h3')?.textContent?.trim() || `section-${index}`;
+      const key = `${base}:${index}:${title}`;
+      let btn = head.querySelector('.section-collapse');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'section-collapse';
+        btn.dataset.ui = 'toggle-section';
+        btn.dataset.sectionKey = key;
+        btn.title = '折叠 / 展开';
+        btn.innerHTML = '<svg class="ic"><use href="#i-chevron"></use></svg>';
+        head.appendChild(btn);
+      } else {
+        btn.dataset.sectionKey = key;
+      }
+      section.classList.toggle('collapsed', this._collapsedSections.has(key));
+      btn.classList.toggle('collapsed', section.classList.contains('collapsed'));
+    });
   }
 
   panelHead(eyebrow, title, accent = '') {
@@ -713,7 +833,7 @@ export class UI {
         <span class="objective-mark">${o.done ? '✓' : ''}</span>
         <div class="objective-copy">
           <strong>${esc(o.title)}</strong>
-          <span>${esc(o.detail)} · <b data-objective-progress>${o.done ? o.target : Math.floor(o.current)} / ${o.target}</b></span>
+          <span><span>${esc(o.detail)}</span> · <b data-objective-progress>${o.done ? o.target : Math.floor(o.current)} / ${o.target}</b></span>
           <div class="objective-progress"><i style="width:${Math.min(100, o.current / o.target * 100)}%"></i></div>
         </div>
         <span class="objective-reward ${o.done ? 'done' : ''}">+${o.reward}</span>
@@ -756,13 +876,14 @@ export class UI {
         <div class="hero-card">
           <span class="hero-kicker">TODAY ON THE NETWORK</span>
           <div class="hero-value"><span data-live="network-revenue-today">${int(g.revenueToday)}</span><small>万 · 今日营收</small></div>
-          <div class="hero-caption">${esc(g.getPeriodName())} · ${g.getWeekdayName()} · ${g.activeEvent ? esc(g.activeEvent.title) : '网络运行平稳'}</div>
+          <div class="hero-caption"><span>${esc(g.getPeriodName())}</span> · <span>${g.getWeekdayName()}</span> · <span>${g.activeEvent ? esc(g.activeEvent.title) : '网络运行平稳'}</span></div>
           <div class="hero-grid">
             <div class="hero-mini"><span>日均维护支出</span><strong>${int(summary.dailyUpkeep)}<small> 万</small></strong></div>
             <div class="hero-mini"><span>站内候车</span><strong><span data-live="network-waiting">${int(summary.totalWaiting)}</span><small> 人</small></strong></div>
           </div>
         </div>
         ${rndLine}
+        ${g.researchPanelUnlocked ? '<div class="panel-section"><button class="btn btn-ghost btn-full" data-ui="open-research"><svg class="ic"><use href="#i-lab"></use></svg>科研面板 · 线路 / 铁路 / 自研数据</button></div>' : ''}
         <div class="panel-section">
           <div class="section-head"><h3>本阶段目标</h3><span class="section-meta"><span data-live="network-objectives-done">${done}/${g.objectives.length}</span> 完成</span></div>
           <div class="objective-list">${objectives}</div>
@@ -919,7 +1040,7 @@ export class UI {
           <div class="metric"><span>每小时班次</span><strong>${g.getLineServiceFrequency(line).toFixed(1)}<small>班</small></strong><div class="metric-note">按当前车组估算</div></div>
         </div>
         <div class="panel-section">
-          <div class="section-head"><h3>线路条件</h3><button class="section-link" data-ui="rename-line" data-id="${line.id}">重命名</button></div>
+          <div class="section-head"><h3>线路条件</h3><div class="section-actions"><button class="section-link" data-ui="edit-line" data-id="${line.id}">编辑线路</button><button class="section-link" data-ui="rename-line" data-id="${line.id}">重命名</button></div></div>
           <div class="detail-list">
             <div class="detail-line-row"><span>运营里程</span><strong>${line.length.toFixed(1)} <span>km</span></strong></div>
             <div class="detail-line-row"><span>设计均速系数</span><strong>${(line.speedFactor * 100).toFixed(0)}<span>%</span></strong></div>
@@ -974,7 +1095,7 @@ export class UI {
           <div class="metric"><span>桥梁 / 山地</span><strong>${(railway.bridgeLength || 0).toFixed(1)}<small>/ ${(railway.mountainLength || 0).toFixed(1)} km</small></strong><div class="metric-note">工程条件</div></div>
         </div>
         <div class="panel-section">
-          <div class="section-head"><h3>线路资产</h3><button class="section-link" data-ui="rename-railway" data-id="${railway.id}">重命名</button></div>
+          <div class="section-head"><h3>线路资产</h3><div class="section-actions"><button class="section-link" data-ui="edit-railway" data-id="${railway.id}">改线</button><button class="section-link" data-ui="rename-railway" data-id="${railway.id}">重命名</button></div></div>
           <div class="detail-list">
             <div class="detail-line-row"><span>起点</span><strong>${esc(from?.name || '—')}</strong></div>
             <div class="detail-line-row"><span>终点</span><strong>${esc(to?.name || '—')}</strong></div>
@@ -1174,7 +1295,8 @@ export class UI {
             </div>
             <div class="welcome-actions">
               <button class="btn btn-primary" data-modal-action="start">打开地图 <svg class="ic"><use href="#i-arrow"></use></svg></button>
-              ${hasSave ? '<button class="btn btn-ghost" data-modal-action="resume">读取上次进度</button>' : ''}
+              ${hasSave ? '<button class="btn btn-ghost" data-modal-action="saves">选择存档</button>' : ''}
+              <button class="btn btn-ghost" data-modal-action="new-save">新开存档</button>
               <span class="welcome-note">进度自动保存在本地浏览器</span>
             </div>
           </div>
@@ -1201,17 +1323,17 @@ export class UI {
             <div class="help-block">
               <h4>02 · 组合运营线路</h4>
               <p>到“线路”面板点击“新建线路”，然后按顺序点击地图上的车站。系统会沿铁路拼接相邻车站之间的路径，最后确认线路名称。</p>
-              <ul><li>A—B、B—C 两段铁路可以组合成 A—C 线路，并在 B 停靠。</li><li>再次点击起点站可形成闭环线路；按 Enter 完成，Backspace 撤销上一站。</li><li>线路名称可自定义；铁路名称也可在铁路详情中重命名。</li><li>同一段铁路可以被多条线路复用，容量约束只作用于车站服务线路数。</li></ul>
+              <ul><li>A—B、B—C 两段铁路可以组合成 A—C 线路，并在 B 停靠。</li><li>再次点击起点站可形成闭环线路；按 Enter 完成，Backspace 撤销上一站。</li><li>线路名称可自定义；已建线路和铁路都可编辑、改线、增站或更换首末站。</li><li>同一段铁路可以被多条线路复用，容量约束只作用于车站服务线路数。</li></ul>
             </div>
             <div class="help-block">
               <h4>03 · 车组与研发</h4>
               <p>在线路详情或车队页采购列车。进入“自主研发”可按速度、定员、编组与主色设计新车型。</p>
-              <ul><li>速度与定员不设硬上限；研发预算和周期随两项数值指数增长。</li><li>线路车队无数量上限；增加班次会提高运力与维护费。</li><li>自研车型完成后会出现在采购列表中。</li><li>磁浮列车需累计运送 3,000 人次解锁；礼品码 2026456 可让研发瞬间完成。</li></ul>
+              <ul><li>速度与定员不设硬上限；研发预算和周期随两项数值指数增长。</li><li>线路车队无数量上限；线路详情中的调度面板可折叠。</li><li>自研车型完成后会出现在采购列表中。</li><li>磁浮列车需累计运送 3,000 人次解锁；礼品码 2026456 可让研发瞬间完成。\n\n礼品码 1232026 可解锁科研面板，查看线路、铁路与自研车辆的里程、经停、车队、利用率、客流和收益率。</li></ul>
             </div>
             <div class="help-block">
               <h4>04 · 地图与交互</h4>
               <p>地图用地理高度色与等高线表达地形，不再显示市界或城区界；桥梁区段的铁路以虚线绘制。城市名是点标注，车站是线路色站徽与信息卡。</p>
-              <ul><li>拖拽平移、滚轮缩放、双击放大，触屏支持双指缩放。</li><li>点击城市名聚焦城市；点击铁路或运营线路查看资产详情。</li><li>点击左侧“图层”可隐藏城市名；右上角“新开存档”可重新开始。</li></ul>
+              <ul><li>拖拽平移、滚轮缩放、双击放大，触屏支持双指缩放。</li><li>点击城市名聚焦城市；点击铁路或运营线路查看资产详情。</li><li>点击左侧“图层”可隐藏城市名；右上角存档管理可选择 3 个本地存档，EN/中文可切换界面语言。</li></ul>
             </div>
           </div>
           <div class="help-tips"><strong>快捷键</strong>
@@ -1233,19 +1355,20 @@ export class UI {
     this.showModal(html, 'help-modal');
   }
 
-  showServiceConfirm(route, stationIds, closed = false) {
+  showServiceConfirm(route, stationIds, closed = false, editLineId = null) {
     const g = this.game;
-    this.pendingService = { stationIds: stationIds.slice(), closed: Boolean(closed) };
-    const auto = g.previewOrderedServiceName(stationIds, closed) || '新运营线路';
+    const editingLine = editLineId ? g.getLine(editLineId) : null;
+    this.pendingService = { stationIds: stationIds.slice(), closed: Boolean(closed), editLineId };
+    const auto = editingLine?.name || g.previewOrderedServiceName(stationIds, closed) || '新运营线路';
     const selectedNames = stationIds.map((id) => g.getStation(id)?.name.replace('站', '') || '?');
     const selectedMarkup = selectedNames.map((name, i) => `<span class="service-stop-chip"><b>${i + 1}</b>${esc(name)}</span>`).join('<span class="service-stop-arrow">›</span>');
     const routeNames = route.stops.map((s) => s.station.name.replace('站', '')).join(' → ');
     const html = `<div class="modal-card line-builder-card">
-      <div class="modal-head"><div><span class="eyebrow">SERVICE PLANNER</span><h3 class="modal-title">确认运营线路</h3><p class="modal-sub">车站顺序按点击顺序锁定。系统已沿铁路拼接相邻车站之间的路径，铁路可被多条线路复用。</p></div><button class="modal-close" data-modal-action="close"><svg class="ic"><use href="#i-close"></use></svg></button></div>
+      <div class="modal-head"><div><span class="eyebrow">SERVICE PLANNER</span><h3 class="modal-title">${editingLine ? '编辑运营线路' : '确认运营线路'}</h3><p class="modal-sub">${editingLine ? '调整后的车站顺序将替换原线路，列车会从起点重新发车。' : '车站顺序按点击顺序锁定。系统已沿铁路拼接相邻车站之间的路径，铁路可被多条线路复用。'}</p></div><button class="modal-close" data-modal-action="close"><svg class="ic"><use href="#i-close"></use></svg></button></div>
       <div class="modal-body">
         <div class="service-stop-sequence">${selectedMarkup}</div>
         <div class="form-grid">
-          <label class="field"><span>线路名称 <em>留空自动命名</em></span><input id="service-name" class="field-input" maxlength="24" placeholder="${esc(auto)}" /></label>
+          <label class="field"><span>线路名称 <em>留空自动命名</em></span><input id="service-name" class="field-input" maxlength="24" value="${editingLine ? esc(editingLine.name) : ''}" placeholder="${esc(auto)}" /></label>
           <div class="service-route-kind"><span>线路类型</span><strong>${closed ? '闭环线路' : '顺序线路'}</strong><small>${route.stops.length} 个停靠站 · ${route.railwayIds.length} 段铁路</small></div>
         </div>
         <div class="service-preview">
@@ -1253,7 +1376,7 @@ export class UI {
           <div class="preview-meta"><span>${route.stops.length} 个停靠站</span><span>${route.railwayIds.length} 段铁路复用</span><span>准备费 ${route.cost.toLocaleString('zh-CN')} 万</span></div>
         </div>
         <div class="modal-error" id="service-error"></div>
-        <div class="modal-footer"><button class="btn btn-ghost" data-modal-action="close">取消</button><button class="btn btn-primary" data-modal-action="create-ordered-service-line">开行线路</button></div>
+        <div class="modal-footer"><button class="btn btn-ghost" data-modal-action="close">取消</button><button class="btn btn-primary" data-modal-action="${editingLine ? 'update-ordered-service-line' : 'create-ordered-service-line'}">${editingLine ? '保存调整' : '开行线路'}</button></div>
       </div>
     </div>`;
     this.showModal(html, 'line-builder-modal');
@@ -1324,13 +1447,39 @@ export class UI {
     update();
   }
 
+  showResearchPanel() {
+    const g = this.game;
+    if (!g.researchPanelUnlocked) {
+      this.toast('需要礼品码 1232026 解锁科研面板', 'warning');
+      return;
+    }
+    const data = g.getResearchData();
+    const pct = (v) => `${((v || 0) * 100).toFixed(0)}%`;
+    const lineRows = data.lines.length ? data.lines.map((row) => `<tr><td><strong>${esc(row.name)}</strong></td><td>${row.length.toFixed(1)} km</td><td>${row.stops}</td><td>${row.fleet}</td><td>${pct(row.utilization)}</td><td>${int(row.passengers)}</td><td>${money(row.revenue)}</td><td>${row.yieldRate.toFixed(2)} 万/人次</td></tr>`).join('') : '<tr><td colspan="8" class="research-empty">还没有运营线路</td></tr>';
+    const railRows = data.railways.length ? data.railways.map((row) => `<tr><td><strong>${esc(row.name)}</strong></td><td>${row.length.toFixed(1)} km</td><td>${row.stops}</td><td>${row.services}</td><td>${row.fleet}</td><td>${pct(row.utilization)}</td><td>${int(row.passengers)}</td><td>${money(row.revenue)}</td><td>${row.yieldRate.toFixed(2)} 万/人次</td></tr>`).join('') : '<tr><td colspan="9" class="research-empty">还没有铁路资产</td></tr>';
+    const customRows = data.custom.length ? data.custom.map((row) => `<tr><td><strong>${esc(row.name)}</strong><span class="research-sub">${row.speed} km/h · ${row.capacity} 人 · ${row.cars} 节</span></td><td>${row.fleet}</td><td>${pct(row.utilization)}</td><td>${int(row.passengers)}</td><td>${money(row.revenue)}</td><td>${row.yieldRate.toFixed(2)} 万/人次</td><td><button class="icon-button-sm" data-modal-action="delete-custom-train" data-id="${row.id}" title="删除自研车型"><svg class="ic"><use href="#i-trash"></use></svg></button></td></tr>`).join('') : '<tr><td colspan="8" class="research-empty">还没有自研车型</td></tr>';
+    const html = `<div class="modal-card research-modal">
+      <div class="modal-head"><div><span class="eyebrow">RESEARCH OBSERVATORY</span><h3 class="modal-title">科研面板</h3><p class="modal-sub">礼品码解锁的全线路、铁路与自研车辆运营观测台。</p></div><button class="modal-close" data-modal-action="close"><svg class="ic"><use href="#i-close"></use></svg></button></div>
+      <div class="modal-body">
+        <div class="research-summary"><span><b>${data.lines.length}</b> 条线路</span><span><b>${data.railways.length}</b> 段铁路</span><span><b>${data.custom.length}</b> 款自研车</span><span><b>${g.trains.length}</b> 列在役</span></div>
+        <div class="research-section"><div class="research-section-head"><h4>线路运营数据</h4><span>里程 · 经停 · 车队 · 利用率 · 客流 · 收益率</span></div><div class="research-table-wrap"><table class="research-table"><thead><tr><th>线路</th><th>里程</th><th>经停</th><th>车队</th><th>利用率</th><th>客流量</th><th>累计收益</th><th>收益率</th></tr></thead><tbody>${lineRows}</tbody></table></div></div>
+        <div class="research-section"><div class="research-section-head"><h4>铁路资产数据</h4><span>服务线路 · 列车密度 · 利用率 · 客流</span></div><div class="research-table-wrap"><table class="research-table wide"><thead><tr><th>铁路</th><th>里程</th><th>站点</th><th>服务</th><th>车队</th><th>利用率</th><th>客流量</th><th>累计收益</th><th>收益率</th></tr></thead><tbody>${railRows}</tbody></table></div></div>
+        <div class="research-section"><div class="research-section-head"><h4>自研车辆运营数据</h4><span>可删除车型；在役列车会一并转售</span></div><div class="research-table-wrap"><table class="research-table"><thead><tr><th>车型</th><th>在役</th><th>利用率</th><th>客流量</th><th>累计收益</th><th>收益率</th><th></th></tr></thead><tbody>${customRows}</tbody></table></div></div>
+        <div class="modal-footer"><button class="btn btn-ghost" data-modal-action="close">关闭</button><button class="btn btn-dark" data-modal-action="refresh-research"><svg class="ic"><use href="#i-refresh"></use></svg>刷新数据</button></div>
+      </div>
+    </div>`;
+    this.showModal(html, 'research-modal');
+  }
+
   showGiftModal(message = '', ok = false) {
     const funds = this.game.infiniteFunds;
     const instant = this.game.instantRnd;
-    const allActive = funds && instant;
+    const research = this.game.researchPanelUnlocked;
+    const allActive = funds && instant && research;
     const activeNotes = [
       funds ? '<div class="info-strip"><svg class="ic"><use href="#i-gift"></use></svg>无限运营资金已启用。</div>' : '',
       instant ? '<div class="info-strip"><svg class="ic"><use href="#i-gift"></use></svg>研发瞬间完成已启用。</div>' : '',
+      research ? '<div class="info-strip"><svg class="ic"><use href="#i-gift"></use></svg>科研面板已启用。</div>' : '',
     ].join('');
     const html = `
       <div class="modal-card gift-modal">
@@ -1341,7 +1490,7 @@ export class UI {
         <div class="modal-body">
           ${activeNotes}
           <input id="gift-code-input" class="gift-input" inputmode="numeric" autocomplete="off" maxlength="24" placeholder="请输入礼品码" value="" ${allActive ? 'disabled' : ''} />
-          <p class="gift-hint">礼品码仅对当前浏览器存档生效，同一权益只需兑换一次。新礼品码还可让研发瞬间完成。</p>
+          <p class="gift-hint">礼品码仅对当前浏览器存档生效，同一权益只需兑换一次。新礼品码可让研发瞬间完成，或解锁科研面板。</p>
           <div class="gift-result ${(message || allActive) && (ok || allActive) ? 'ok' : ''}">${esc(message || (allActive ? '全部礼品权益已启用' : ''))}</div>
           <div class="modal-footer" style="justify-content:space-between">
             <button class="btn btn-ghost" data-modal-action="close">稍后再说</button>
@@ -1359,11 +1508,40 @@ export class UI {
     }
   }
 
-  confirmNewSave() {
-    this.confirm('新开存档', '当前进度将被清除，并重新从云川枢纽开始。该操作无法撤销。', () => {
-      this.closeModal();
-      this.handlers.resetGame?.();
-    });
+  showSaveSlots(slots = [], currentSlot = 1, mode = 'load') {
+    const dateText = (ts) => {
+      if (!ts) return '—';
+      const d = new Date(ts);
+      return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+    const cards = slots.map((slot) => {
+      const s = slot.summary;
+      const isCurrent = slot.current;
+      return `<article class="save-slot-card ${isCurrent ? 'current' : ''} ${slot.exists ? '' : 'empty'}">
+        <div class="save-slot-head"><div><span class="eyebrow">LOCAL SAVE</span><h4>存档 ${slot.slot}${isCurrent ? '<em>当前</em>' : ''}</h4></div>${slot.exists ? `<span class="save-slot-state">${s.day} 天</span>` : '<span class="save-slot-state empty">空</span>'}</div>
+        ${slot.exists ? `
+          <div class="save-slot-stats">
+            <span><b>${s.stations}</b> 车站</span><span><b>${s.lines}</b> 线路</span><span><b>${s.railways}</b> 铁路</span><span><b>${s.trains}</b> 列车</span>
+          </div>
+          <div class="save-slot-meta"><span>资金 ${s.infiniteFunds ? '∞' : `${(s.money / 10000).toFixed(2)} 亿`}</span><span>${dateText(s.savedAt)}</span></div>
+          <div class="save-slot-actions">
+            <button class="btn btn-primary btn-sm" data-modal-action="load-save-slot" data-slot="${slot.slot}">载入</button>
+            <button class="btn btn-ghost btn-sm" data-modal-action="new-save-slot" data-slot="${slot.slot}" data-exists="1">覆盖新开</button>
+            ${isCurrent ? '' : `<button class="icon-button-sm save-delete" data-modal-action="delete-save-slot" data-slot="${slot.slot}" title="删除存档"><svg class="ic"><use href="#i-trash"></use></svg></button>`}
+          </div>` : `
+          <div class="save-slot-empty-copy">空存档位，可从云川枢纽开始新的路网。</div>
+          <div class="save-slot-actions"><button class="btn btn-primary btn-sm" data-modal-action="new-save-slot" data-slot="${slot.slot}">新开存档</button></div>`}
+      </article>`;
+    }).join('');
+    const html = `<div class="modal-card save-modal">
+      <div class="modal-head"><div><span class="eyebrow">SAVE ARCHIVE</span><h3 class="modal-title">选择存档</h3><p class="modal-sub">三个本地存档位。当前游戏会自动保存到你正在使用的存档。</p></div><button class="modal-close" data-modal-action="close"><svg class="ic"><use href="#i-close"></use></svg></button></div>
+      <div class="modal-body">
+        <div class="save-slot-grid">${cards}</div>
+        <div class="info-strip"><svg class="ic"><use href="#i-info"></use></svg>进度保存在当前浏览器；载入其他存档前，当前进度会先自动保存。</div>
+        <div class="modal-footer"><button class="btn btn-ghost" data-modal-action="close">关闭</button><button class="btn btn-dark" data-modal-action="refresh-save-slots"><svg class="ic"><use href="#i-save"></use></svg>刷新存档列表</button></div>
+      </div>
+    </div>`;
+    this.showModal(html, 'save-modal');
   }
 
   confirm(title, body, cb) {
